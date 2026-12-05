@@ -104,6 +104,9 @@ export function FullArticleModal({
 
   useEffect(() => {
     if (!visible || !activeArticle) return;
+    if (activeArticle.imageUrl) {
+      void Image.prefetch(activeArticle.imageUrl).catch(() => {});
+    }
     let cancelled = false;
     NtodayApiService.fetchArticleById(activeArticle.id)
       .then((fresh) => {
@@ -657,7 +660,7 @@ export function FullArticleModal({
         />
 
         {/* Hidden Way2News-style Screenshot Template for WhatsApp / Share */}
-        <View style={styles.hiddenCaptureHost}>
+        <View style={styles.hiddenCaptureHost} collapsable={false} pointerEvents="none">
           <ShareNewsCard
             ref={shareCardRef}
             article={effectiveArticle}

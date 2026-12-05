@@ -301,6 +301,12 @@ export function NewsCard({
 
   // Subscribe only while this card is active or owns the current TTS session
   useEffect(() => {
+    if (isActive && article.imageUrl) {
+      void Image.prefetch(article.imageUrl).catch(() => {});
+    }
+  }, [isActive, article.imageUrl]);
+
+  useEffect(() => {
     if (!isActive && TtsService.getSnapshot().articleId !== article.id) {
       return;
     }
@@ -1140,7 +1146,7 @@ export function NewsCard({
 
       {/* 10. OFF-SCREEN WAY2NEWS SCREENSHOT CARD FOR WHATSAPP / SHARE */}
       {isActive ? (
-        <View style={styles.hiddenCaptureHost}>
+        <View style={styles.hiddenCaptureHost} collapsable={false} pointerEvents="none">
           <ShareNewsCard
             ref={shareCardRef}
             article={effectiveArticle}

@@ -14,7 +14,7 @@ export function buildArticleShareMessage(displayTitle: string, articleId: string
 } {
   const cleanTitle = (displayTitle || 'NToday News').trim();
   const shareUrl = buildArticleShareUrl(articleId);
-  const message = `${cleanTitle}\n\nRead full news & open NToday App:\n${shareUrl}\n\nShared via NToday News`;
+  const message = `${cleanTitle}\n${shareUrl}`;
   return { shareUrl, message };
 }
 
@@ -36,13 +36,15 @@ function getNativeShareModule(): any | null {
 async function captureShareCardUri(cardRef?: RefObject<any>): Promise<string | null> {
   if (!cardRef?.current || Platform.OS === 'web') return null;
   try {
+    // Allow one layout/paint tick so offscreen native images finish drawing before capture
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const viewShot = require('react-native-view-shot');
     const captureRef = viewShot?.captureRef;
     if (typeof captureRef !== 'function') return null;
     const rawUri: string = await captureRef(cardRef.current, {
       format: 'png',
-      quality: 0.92,
+      quality: 0.95,
       result: 'tmpfile',
     });
     if (!rawUri) return null;
@@ -108,12 +110,29 @@ export async function shareArticleViaWhatsApp(
 
   // 1. Best path (Dev / Production APK): share captured news screenshot + caption + app link directly to WhatsApp
   if (cardImageUri && nativeShare?.shareSingle) {
-    const targets = [
-      nativeShare.Social?.WHATSAPP,
-      nativeShare.Social?.WHATSAPPBUSINESS,
-    ].filter(Boolean);
+    const candidatePackages: { social: any; androidPkg: string }[] = [
+      { social: nativeShare.Social?.WHATSAPP, androidPkg: 'com.whatsapp' },
+      { social: nativeShare.Social?.WHATSAPPBUSINESS, androidPkg: 'com.whatsapp.w4b' },
+    ].filter((item) => Boolean(item.social));
 
-    for (const socialTarget of targets) {
+    let orderedTargets = candidatePackages.map((item) => item.social);
+    if (Platform.OS === 'android' && typeof nativeShare.isPackageInstalled === 'function') {
+      const checks = await Promise.all(
+        candidatePackages.map(async (item) => {
+          try {
+            const res = await nativeShare.isPackageInstalled(item.androidPkg);
+            return Boolean(res?.isInstalled ?? res);
+          } catch {
+            return false;
+          }
+        })
+      );
+      orderedTargets = candidatePackages
+        .filter((_, idx) => checks[idx])
+        .map((item) => item.social);
+    }
+
+    for (const socialTarget of orderedTargets) {
       try {
         await nativeShare.shareSingle({
           social: socialTarget,

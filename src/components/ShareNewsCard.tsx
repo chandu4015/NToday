@@ -1,16 +1,49 @@
 import React, { forwardRef } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { APP_CONFIG } from '@/config/appConfig';
 import { NewsArticle } from '@/types/news';
-import { buildArticleShareUrl } from '@/utils/shareArticle';
 
 interface ShareNewsCardProps {
   article: NewsArticle;
   displayTitle: string;
   displayBody: string;
-  displayCategory: string;
-  reporterLabel: string;
+  displayCategory?: string;
+  reporterLabel?: string;
   isTelugu: boolean;
+}
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function getOrdinalDay(day: number): string {
+  const mod100 = day % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
+  switch (day % 10) {
+    case 1:
+      return `${day}st`;
+    case 2:
+      return `${day}nd`;
+    case 3:
+      return `${day}rd`;
+    default:
+      return `${day}th`;
+  }
+}
+
+function formatShareTimestamp(publishedAt?: string, fallbackTimeAgo?: string): string {
+  if (!publishedAt) return fallbackTimeAgo || 'Just now';
+  const date = new Date(publishedAt);
+  if (Number.isNaN(date.getTime())) {
+    return fallbackTimeAgo || 'Just now';
+  }
+  const hours24 = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const period = hours24 >= 12 ? 'PM' : 'AM';
+  const hours12 = hours24 % 12 || 12;
+  const day = getOrdinalDay(date.getDate());
+  const month = SHORT_MONTHS[date.getMonth()] || '';
+  const year = date.getFullYear();
+  return `${hours12}:${minutes} ${period}, ${day} ${month} ${year}`;
 }
 
 export const ShareNewsCard = forwardRef<React.ComponentRef<typeof View>, ShareNewsCardProps>(function ShareNewsCard(
@@ -18,16 +51,17 @@ export const ShareNewsCard = forwardRef<React.ComponentRef<typeof View>, ShareNe
     article,
     displayTitle,
     displayBody,
-    displayCategory,
-    reporterLabel,
     isTelugu,
   },
   ref
 ) {
-  const shareUrl = buildArticleShareUrl(article.id);
+  const shortDomain = APP_CONFIG.webBaseUrl
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
   const cleanSnippet = (displayBody || article.summary || '')
     .replace(/\s+/g, ' ')
     .trim();
+  const timestampLabel = formatShareTimestamp(article.publishedAt, article.timeAgo);
 
   return (
     <View
@@ -35,96 +69,85 @@ export const ShareNewsCard = forwardRef<React.ComponentRef<typeof View>, ShareNe
       collapsable={false}
       pointerEvents="none"
       style={styles.card}>
-      {/* Top NToday Brand Strip */}
-      <View style={styles.brandHeader}>
-        <View style={styles.brandLeft}>
-          <View style={styles.logoBadge}>
-            <Text style={styles.logoBadgeText}>NTODAY</Text>
-          </View>
-          <View>
-            <Text style={styles.brandName}>NTODAY NEWS</Text>
-            <Text style={styles.brandTagline}>
-              {isTelugu ? 'ప్రతి క్షణం - ప్రజల పక్షం' : 'Every Moment • For The People'}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.categoryChip}>
-          <Text style={styles.categoryText} numberOfLines={1}>
-            {displayCategory}
-          </Text>
-        </View>
-      </View>
-
-      {/* Hero Photo */}
+      {/* Top Edge-to-Edge News Photo with Official NToday Logo Overlay */}
       <View style={styles.imageBox}>
         {article.imageUrl ? (
           <Image
             source={{ uri: article.imageUrl }}
             style={styles.heroImage}
             resizeMode="cover"
+            fadeDuration={0}
           />
         ) : (
           <View style={styles.imageFallback}>
-            <Text style={styles.imageFallbackText}>NTODAY NEWS</Text>
+            <Image
+              source={require('../../assets/images/ntoday-official-logo.png')}
+              style={styles.fallbackLogo}
+              resizeMode="contain"
+              fadeDuration={0}
+            />
           </View>
         )}
 
-        {article.isBreaking ? (
-          <View style={styles.breakingTag}>
-            <Text style={styles.breakingTagText}>BREAKING</Text>
-          </View>
-        ) : null}
-
-        {reporterLabel ? (
-          <View style={styles.reporterOverlayBadge}>
-            <Ionicons name="mic" size={11} color="#FFFFFF" />
-            <Text style={styles.reporterOverlayText} numberOfLines={1}>
-              {reporterLabel}
-            </Text>
-          </View>
-        ) : null}
+        <View style={styles.photoLogoBadge}>
+          <Image
+            source={require('../../assets/images/ntoday-official-logo.png')}
+            style={styles.photoLogoImage}
+            resizeMode="contain"
+            fadeDuration={0}
+          />
+        </View>
       </View>
 
-      {/* News Headline & Concise Story Summary */}
+      {/* Black Horizontal Promo & Brand Strip Directly Under Photo */}
+      <View style={styles.promoStrip}>
+        <Text
+          style={styles.promoTagline}
+          allowFontScaling={false}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.85}>
+          {isTelugu
+            ? 'తెలుగు డిజిటల్ న్యూస్ డైలీ. డౌన్‌లోడ్'
+            : 'Telugu & English News Daily. Download'}
+        </Text>
+
+        <View style={styles.stripBrandBlock}>
+          <View style={styles.stripBrandIconTile}>
+            <Image
+              source={require('../../assets/images/ntoday-official-logo.png')}
+              style={styles.stripBrandIcon}
+              resizeMode="contain"
+              fadeDuration={0}
+            />
+          </View>
+          <View>
+            <Text style={styles.stripBrandName} allowFontScaling={false}>
+              NToday News
+            </Text>
+            <Text style={styles.stripBrandDomain} allowFontScaling={false}>
+              {shortDomain}
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      {/* Clean White News Body */}
       <View style={styles.bodyBox}>
-        <Text style={styles.titleText} numberOfLines={3}>
+        <Text style={styles.titleText} allowFontScaling={false} numberOfLines={3}>
           {displayTitle}
         </Text>
         {cleanSnippet ? (
-          <Text style={styles.summaryText} numberOfLines={6}>
+          <Text style={styles.summaryText} allowFontScaling={false} numberOfLines={10}>
             {cleanSnippet}
           </Text>
         ) : null}
 
         <View style={styles.metaStrip}>
-          <View style={styles.metaItem}>
-            <Ionicons name="time-outline" size={12} color="#64748B" />
-            <Text style={styles.metaText}>{article.timeAgo || 'Just now'}</Text>
-          </View>
-          <Text style={styles.metaText}>ntodaynews.com</Text>
-        </View>
-      </View>
-
-      {/* Way2News Style App Download & Deep Link Strip */}
-      <View style={styles.footerBanner}>
-        <View style={styles.footerLeft}>
-          <View style={styles.appIconTile}>
-            <Text style={styles.appIconTileText}>N</Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.footerTitle} numberOfLines={1}>
-              {isTelugu
-                ? 'NToday News యాప్‌లో పూర్తి వార్త చదవండి'
-                : 'Read Full News on NToday News App'}
-            </Text>
-            <Text style={styles.footerLinkText} numberOfLines={1}>
-              {shareUrl}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.downloadBadge}>
-          <Ionicons name="logo-google-playstore" size={13} color="#FFFFFF" />
-          <Text style={styles.downloadBadgeText}>APP</Text>
+          <Ionicons name="time-outline" size={13} color="#9CA3AF" />
+          <Text style={styles.metaText} allowFontScaling={false}>
+            {timestampLabel}
+          </Text>
         </View>
       </View>
     </View>
@@ -135,67 +158,12 @@ const styles = StyleSheet.create({
   card: {
     width: 390,
     backgroundColor: '#FFFFFF',
-    borderRadius: 16,
     overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  brandHeader: {
-    backgroundColor: '#0F172A',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  brandLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
-  },
-  logoBadge: {
-    backgroundColor: '#E50914',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 5,
-  },
-  logoBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '900',
-    letterSpacing: 0.6,
-  },
-  brandName: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-  },
-  brandTagline: {
-    color: '#CBD5E1',
-    fontSize: 10,
-    fontWeight: '500',
-  },
-  categoryChip: {
-    backgroundColor: 'rgba(229, 9, 20, 0.18)',
-    borderWidth: 1,
-    borderColor: '#E50914',
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 12,
-    maxWidth: 120,
-  },
-  categoryText: {
-    color: '#FCA5A5',
-    fontSize: 10.5,
-    fontWeight: '700',
   },
   imageBox: {
     width: '100%',
-    height: 215,
-    backgroundColor: '#1E293B',
+    height: 248,
+    backgroundColor: '#111827',
     position: 'relative',
   },
   heroImage: {
@@ -206,136 +174,97 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#1E293B',
+    backgroundColor: '#111827',
   },
-  imageFallbackText: {
-    color: '#94A3B8',
-    fontSize: 16,
-    fontWeight: '900',
-    letterSpacing: 1.5,
+  fallbackLogo: {
+    width: 110,
+    height: 66,
   },
-  breakingTag: {
+  photoLogoBadge: {
     position: 'absolute',
     top: 10,
     left: 10,
-    backgroundColor: '#E50914',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 4,
+    backgroundColor: 'transparent',
+    zIndex: 10,
   },
-  breakingTagText: {
-    color: '#FFFFFF',
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 0.6,
+  photoLogoImage: {
+    width: 64,
+    height: 38,
   },
-  reporterOverlayBadge: {
-    position: 'absolute',
-    bottom: 8,
-    left: 10,
-    backgroundColor: 'rgba(15, 23, 42, 0.82)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    maxWidth: 260,
-  },
-  reporterOverlayText: {
-    color: '#F8FAFC',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  bodyBox: {
+  promoStrip: {
+    backgroundColor: '#000000',
     paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 10,
-    backgroundColor: '#FFFFFF',
-  },
-  titleText: {
-    color: '#0F172A',
-    fontSize: 18,
-    fontWeight: '800',
-    lineHeight: 25,
-    marginBottom: 7,
-  },
-  summaryText: {
-    color: '#334155',
-    fontSize: 13.5,
-    fontWeight: '400',
-    lineHeight: 20,
-    marginBottom: 10,
-  },
-  metaStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#E2E8F0',
-    paddingTop: 7,
-  },
-  metaItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  metaText: {
-    color: '#64748B',
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  footerBanner: {
-    backgroundColor: '#E50914',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 9,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
   },
-  footerLeft: {
+  promoTagline: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '600',
     flex: 1,
+  },
+  stripBrandBlock: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
+    gap: 7,
+    flexShrink: 0,
   },
-  appIconTile: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
+  stripBrandIconTile: {
     backgroundColor: '#FFFFFF',
+    borderRadius: 5,
+    paddingHorizontal: 3,
+    paddingVertical: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  appIconTileText: {
-    color: '#E50914',
-    fontSize: 17,
-    fontWeight: '900',
+  stripBrandIcon: {
+    width: 30,
+    height: 20,
   },
-  footerTitle: {
+  stripBrandName: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 14.5,
     fontWeight: '800',
+    lineHeight: 17,
+    letterSpacing: 0.2,
   },
-  footerLinkText: {
-    color: '#FEE2E2',
-    fontSize: 10.5,
-    fontWeight: '600',
-    marginTop: 1,
+  stripBrandDomain: {
+    color: '#D4D4D8',
+    fontSize: 10,
+    fontWeight: '500',
+    lineHeight: 13,
   },
-  downloadBadge: {
-    backgroundColor: '#0F172A',
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
+  bodyBox: {
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 14,
+    backgroundColor: '#FFFFFF',
+  },
+  titleText: {
+    color: '#0B0F17',
+    fontSize: 17.5,
+    fontWeight: '800',
+    lineHeight: 24,
+    marginBottom: 7,
+  },
+  summaryText: {
+    color: '#1F2937',
+    fontSize: 13.5,
+    fontWeight: '400',
+    lineHeight: 20.5,
+  },
+  metaStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
+    marginTop: 10,
   },
-  downloadBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 10.5,
-    fontWeight: '800',
+  metaText: {
+    color: '#9CA3AF',
+    fontSize: 11,
+    fontWeight: '500',
   },
 });
