@@ -19,6 +19,12 @@ export interface NewsArticle {
   authorDesk: string;
   authorDesk_en?: string;
   authorAvatar?: string;
+  reporterId?: string;
+  reporterDesignation?: string;
+  reporterDesignation_en?: string;
+  reporterProfileUrl?: string;
+  district?: string;
+  mandal?: string;
   sourceName: string;
   sourceCredit?: string;
   sourceUrl?: string;
@@ -88,4 +94,18 @@ export interface NewsCategory {
   slug: string;
   icon?: string;
   sort_order?: number;
+}
+
+export interface ReporterProfile {
+  id?: string;
+  name: string;
+  designation: string;
+  area?: string;
+  district?: string;
+  mandal?: string;
+  avatarUrl?: string;
+  profileUrl?: string;
+  bio?: string;
+  articles: NewsArticle[];
+  webHeadlineLinks?: { title: string; url: string }[];
 }

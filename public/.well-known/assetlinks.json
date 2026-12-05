@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.ntodaynews.app",
+      "sha256_cert_fingerprints": [
+        "A6:E8:3D:A4:A7:AA:F6:81:C5:BB:B2:36:FE:F7:19:82:89:CD:AD:01:F3:05:FD:1C:5C:D5:CF:B6:4A:1F:D4:D5"
+      ]
+    }
+  }
+]

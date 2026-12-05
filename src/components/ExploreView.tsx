@@ -233,7 +233,7 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 21,
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -279,7 +279,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   rankNumberFirst: {
-    color: '#E50914',
+    color: '#3B82F6',
   },
   storyDetails: {
     flex: 1,
@@ -327,7 +327,7 @@ const styles = StyleSheet.create({
     width: 26,
     height: 26,
     borderRadius: 13,
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
   },

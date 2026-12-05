@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { supabase, isConfigured } from '@/lib/supabase';
+import { apiFetch, notifyAuthChanged } from '@/lib/apiClient';
+import { Editor } from '@/lib/types';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -16,46 +17,17 @@ export default function LoginPage() {
     setErrorMsg('');
     setLoading(true);
 
-    if (!isConfigured || !supabase) {
-      setErrorMsg('Supabase is not configured. Please set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in admin/.env.local.');
-      setLoading(false);
-      return;
-    }
-
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password: password.trim(),
+      await apiFetch<{ editor: Editor }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+        }),
       });
-
-      if (error) {
-        setErrorMsg(error.message);
-        setLoading(false);
-        return;
-      }
-
-      if (!data.user) {
-        setErrorMsg('Authentication failed. No user record returned.');
-        setLoading(false);
-        return;
-      }
-
-      // Verify the user is registered in the editors table
-      const { data: editorData, error: editorError } = await supabase
-        .from('editors')
-        .select('*')
-        .eq('id', data.user.id)
-        .eq('is_active', true)
-        .single();
-
-      if (editorError || !editorData) {
-        await supabase.auth.signOut();
-        setErrorMsg('Access Denied: Your account is authenticated, but is not registered as an active editor in the database.');
-        setLoading(false);
-        return;
-      }
-
+      notifyAuthChanged();
       router.push('/');
+      router.refresh();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Login failed';
       setErrorMsg(message);

@@ -190,6 +190,81 @@ export const StorageService = {
     }
   },
 
+  async getAccountLikedNews(userId: string): Promise<{
+    newsId: string;
+    likedAt: string;
+    title?: string;
+    imageUrl?: string;
+    category?: string;
+  }[]> {
+    if (isServer || !userId) return [];
+    try {
+      const key = `${APP_CONFIG.storageKeys.userLikes}_${userId}`;
+      const raw = await AsyncStorage.getItem(key);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  },
+
+  async setAccountLikedNews(
+    userId: string,
+    items: {
+      newsId: string;
+      likedAt: string;
+      title?: string;
+      imageUrl?: string;
+      category?: string;
+    }[]
+  ): Promise<void> {
+    if (isServer || !userId) return;
+    try {
+      const key = `${APP_CONFIG.storageKeys.userLikes}_${userId}`;
+      await AsyncStorage.setItem(key, JSON.stringify(items));
+    } catch (e) {
+      console.warn('[Storage] Failed to save account likes:', e);
+    }
+  },
+
+  async upsertAccountLikedNews(
+    userId: string,
+    item: {
+      newsId: string;
+      likedAt?: string;
+      title?: string;
+      imageUrl?: string;
+      category?: string;
+    },
+    isLiked: boolean
+  ): Promise<
+    {
+      newsId: string;
+      likedAt: string;
+      title?: string;
+      imageUrl?: string;
+      category?: string;
+    }[]
+  > {
+    const existing = await StorageService.getAccountLikedNews(userId);
+    const filtered = existing.filter((x) => x.newsId !== item.newsId);
+    const next = isLiked
+      ? [
+          {
+            newsId: item.newsId,
+            likedAt: item.likedAt || new Date().toISOString(),
+            title: item.title,
+            imageUrl: item.imageUrl,
+            category: item.category,
+          },
+          ...filtered,
+        ]
+      : filtered;
+    await StorageService.setAccountLikedNews(userId, next);
+    return next;
+  },
+
   // 5. Language Preference ('te' for Telugu, 'en' for English)
   async getLanguage(): Promise<'te' | 'en'> {
     if (isServer) return 'te';

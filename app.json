@@ -12,13 +12,39 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.ntodaynews.app",
-      "icon": "./assets/icon.png"
+      "icon": "./assets/icon.png",
+      "associatedDomains": [
+        "applinks:ntodaynews.com",
+        "applinks:www.ntodaynews.com"
+      ]
     },
     "android": {
       "package": "com.ntodaynews.app",
       "permissions": [
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "ntodaynews.com",
+              "pathPrefix": "/news"
+            },
+            {
+              "scheme": "https",
+              "host": "www.ntodaynews.com",
+              "pathPrefix": "/news"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
       ],
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",
@@ -60,7 +86,51 @@
         }
       ],
       "expo-video",
-      "./plugins/withWebViewProguard"
+      "./plugins/withWebViewProguard",
+      "./plugins/withLocalDevNetworkSecurity",
+      "expo-secure-store",
+      [
+        "@react-native-google-signin/google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.16936795311-ogopd226afkaf8a3s1gush3j62p0hhio"
+        }
+      ],
+      "expo-image",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow N Today News to attach news photos from your library.",
+          "cameraPermission": "Allow N Today News to capture news photos with your camera.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow N Today News to access your photos.",
+          "savePhotosPermission": "Allow N Today News to save news photos to your gallery.",
+          "granularPermissions": [
+            "photo"
+          ]
+        }
+      ],
+      "expo-status-bar",
+      "expo-web-browser",
+      "expo-sharing",
+      [
+        "react-native-share",
+        {
+          "ios": [
+            "whatsapp"
+          ],
+          "android": [
+            "com.whatsapp",
+            "com.whatsapp.w4b"
+          ],
+          "enableBase64ShareAndroid": true
+        }
+      ],
+      "expo-build-properties"
     ],
     "experiments": {
       "typedRoutes": true,

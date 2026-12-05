@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import ArticleForm from '../ArticleForm';
-import { supabase, isConfigured } from '@/lib/supabase';
+import { apiFetch } from '@/lib/apiClient';
 import { Article } from '@/lib/types';
 
 export default function EditArticlePage() {
@@ -13,24 +13,28 @@ export default function EditArticlePage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!id) return;
-
-    if (!isConfigured || !supabase) {
+    if (!id) {
       setLoading(false);
       return;
     }
 
-    supabase
-      .from('articles')
-      .select('*')
-      .eq('id', id)
-      .single()
-      .then((res: { data: any }) => {
-        if (res.data) {
-          setArticle(res.data as Article);
+    let cancelled = false;
+    apiFetch<{ article: Article }>(`/api/articles/${encodeURIComponent(id)}`)
+      .then((res) => {
+        if (!cancelled && res.article) {
+          setArticle(res.article);
         }
-        setLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) setArticle(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
   if (loading) {

@@ -18,13 +18,14 @@ import { FeedbackModal } from '@/components/FeedbackModal';
 import { CategoryFilterModal } from '@/components/CategoryFilterModal';
 import { NewsArticle, NewsCategory, NewsComment, FeedbackSubmission } from '@/types/news';
 import { useArticles } from '@/hooks/useArticles';
-import { useBookmarks } from '@/hooks/useBookmarks';
 import { useLikes } from '@/hooks/useLikes';
 import { useLanguage } from '@/context/LanguageContext';
+import { useAuth } from '@/context/AuthContext';
 
 export default function FeedTabScreen() {
   const router = useRouter();
   const { isTelugu, t, toggleLanguage } = useLanguage();
+  const { user, savedNewsIds } = useAuth();
   const [activeFilter, setActiveFilter] = useState<FeedFilterType>('latest');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedCategoryObj, setSelectedCategoryObj] = useState<NewsCategory | null>(null);
@@ -35,6 +36,7 @@ export default function FeedTabScreen() {
 
   // Unread snapshot list & layout measurement
   const [unreadSessionIds, setUnreadSessionIds] = useState<string[]>([]);
+  const [unreadKnownAtEnterIds, setUnreadKnownAtEnterIds] = useState<string[]>([]);
   const [containerHeight, setContainerHeight] = useState<number>(0);
   const reelsFeedRef = useRef<ReelsFeedRef>(null);
 
@@ -52,8 +54,14 @@ export default function FeedTabScreen() {
     categoryId: selectedCategory === 'all' ? undefined : selectedCategory,
   });
 
-  const { toggleBookmark } = useBookmarks();
   const { toggleLike } = useLikes();
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      reelsFeedRef.current?.scrollToIndex(0, false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeFilter, selectedCategory]);
 
   // Dynamic layout measurement to guarantee 100% card snapping
   const handleLayout = (e: LayoutChangeEvent) => {
@@ -70,10 +78,18 @@ export default function FeedTabScreen() {
 
   // Strict filtered news feed based on TopHeader filter or exact Category
   const filteredArticles = useMemo(() => {
-    let list = articles;
+    const savedSet = user ? new Set(savedNewsIds) : null;
+    let list = articles.map((a) => ({
+      ...a,
+      isBookmarked: savedSet ? savedSet.has(a.id) : false,
+    }));
 
     if (activeFilter === 'unread') {
-      list = list.filter((a) => unreadSessionIds.includes(a.id));
+      const unreadSet = new Set(unreadSessionIds);
+      const knownAtEnterSet = new Set(unreadKnownAtEnterIds);
+      list = list.filter(
+        (a) => unreadSet.has(a.id) || (!knownAtEnterSet.has(a.id) && !a.isRead)
+      );
     }
 
     if (selectedCategory !== 'all') {
@@ -87,7 +103,22 @@ export default function FeedTabScreen() {
     }
 
     return list;
-  }, [articles, activeFilter, unreadSessionIds, selectedCategory, selectedCategoryObj]);
+  }, [
+    articles,
+    activeFilter,
+    unreadSessionIds,
+    unreadKnownAtEnterIds,
+    selectedCategory,
+    selectedCategoryObj,
+    user,
+    savedNewsIds,
+  ]);
+
+  const handleCardSeen = (article: NewsArticle) => {
+    if (!article.isRead) {
+      markArticleAsRead(article.id);
+    }
+  };
 
   const handleActiveIndexChange = (index: number, article: NewsArticle) => {
     if (!article.isRead) {
@@ -103,13 +134,15 @@ export default function FeedTabScreen() {
     if (filter === 'unread') {
       const unread = articles.filter((a) => !a.isRead).map((a) => a.id);
       setUnreadSessionIds(unread);
+      setUnreadKnownAtEnterIds(articles.map((a) => a.id));
     }
     setActiveFilter(filter);
-    reelsFeedRef.current?.scrollToIndex(0, false);
+    requestAnimationFrame(() => {
+      reelsFeedRef.current?.scrollToIndex(0, false);
+    });
   };
 
   const handleBookmarkToggle = async (id: string, isBookmarked: boolean) => {
-    await toggleBookmark(id);
     setArticles((prev) =>
       prev.map((a) => (a.id === id ? { ...a, isBookmarked } : a))
     );
@@ -187,14 +220,14 @@ export default function FeedTabScreen() {
           <View style={{ flex: 1, backgroundColor: '#121214' }} />
         ) : loading && articles.length === 0 ? (
           <View style={styles.emptyFeedBox}>
-            <ActivityIndicator size="large" color="#E50914" />
+            <ActivityIndicator size="large" color="#3B82F6" />
           </View>
         ) : filteredArticles.length === 0 ? (
           <View style={styles.emptyFeedBox}>
             <Ionicons
               name={error ? 'cloud-offline-outline' : 'checkmark-done-circle'}
               size={56}
-              color="#E50914"
+              color="#3B82F6"
             />
             <Text style={styles.emptyFeedTitle}>
               {error
@@ -241,6 +274,7 @@ export default function FeedTabScreen() {
             onBookmarkChange={handleBookmarkToggle}
             onAddComment={handleAddComment}
             onActiveIndexChange={handleActiveIndexChange}
+            onCardSeen={handleCardSeen}
             onLoadMore={loadMore}
             onToggleLike={toggleLike}
           />
@@ -272,7 +306,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#121214',
     ...(Platform.OS === 'web'
       ? {
-          height: '100vh',
           // @ts-ignore
           height: '100dvh',
           overflow: 'hidden',
@@ -295,7 +328,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     paddingHorizontal: 16,
     paddingVertical: 6,
   },
@@ -325,7 +358,7 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   resetFeedBtn: {
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     paddingHorizontal: 20,
     paddingVertical: 10,
     borderRadius: 20,

@@ -7,20 +7,27 @@ import {
   ScrollView,
   TouchableOpacity,
   Image,
-  Platform,
-  Share,
-  Linking,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NewsArticle } from '@/types/news';
-import { APP_CONFIG } from '@/config/appConfig';
 import { useLanguage } from '@/context/LanguageContext';
+import { shareArticleViaSystem, shareArticleViaWhatsApp } from '@/utils/shareArticle';
 import { usePreferences } from '@/context/PreferencesContext';
+import { useAuth } from '@/context/AuthContext';
 import { TranslationService } from '@/services/translationService';
 import { TtsPlaybackSnapshot, TtsService } from '@/services/ttsService';
+import { UserFeaturesService } from '@/services/userFeaturesService';
+import { AuthApiError } from '@/services/authApiClient';
 import { ArticleAudioPlayer } from './ArticleAudioPlayer';
+import { GoogleLoginPromptModal } from './GoogleLoginPromptModal';
+import { ReporterProfileModal } from './ReporterProfileModal';
+import { ShareNewsCard } from './ShareNewsCard';
+import { formatReporterDesignation } from '@/services/reporterService';
+import { NtodayApiService } from '@/services/ntodayApiService';
 
 interface FullArticleModalProps {
   visible: boolean;
@@ -42,12 +49,35 @@ export function FullArticleModal({
   const insets = useSafeAreaInsets();
   const { isTelugu: ctxIsTelugu, t } = useLanguage();
   const { fontScale, palette, resolvedAppearance } = usePreferences();
+  const {
+    user,
+    isNewsSaved,
+    toggleSaveWithAuth,
+    refreshSavedNewsIds,
+    signInWithGoogleNow,
+    isLoggingIn,
+    loginError,
+    clearLoginError,
+  } = useAuth();
   const isLight = resolvedAppearance === 'light';
   const isTelugu = propIsTelugu !== undefined ? propIsTelugu : ctxIsTelugu;
-  const [translatedPatch, setTranslatedPatch] = useState<Partial<NewsArticle> | null>(null);
+  const [translatedEntry, setTranslatedEntry] = useState<{
+    articleId: string;
+    patch: Partial<NewsArticle>;
+  } | null>(null);
   const [ttsSnapshot, setTtsSnapshot] = useState<TtsPlaybackSnapshot>(() => TtsService.getSnapshot());
+  const [showLoginPrompt, setShowLoginPrompt] = useState(false);
+  const [savingBookmark, setSavingBookmark] = useState(false);
+  const [showReporterProfile, setShowReporterProfile] = useState(false);
+  const [selectedArticleOverride, setSelectedArticleOverride] = useState<NewsArticle | null>(null);
+  const [fetchedDetailEntry, setFetchedDetailEntry] = useState<{
+    articleId: string;
+    patch: Partial<NewsArticle>;
+  } | null>(null);
+  const shareCardRef = useRef<React.ComponentRef<typeof View>>(null);
   const wasVisibleRef = useRef<boolean>(visible);
-  const prevArticleIdRef = useRef<string | undefined>(article?.id);
+  const activeArticle = selectedArticleOverride || article;
+  const prevArticleIdRef = useRef<string | undefined>(activeArticle?.id);
 
   useEffect(() => {
     const unsubscribe = TtsService.subscribe(setTtsSnapshot);
@@ -61,43 +91,77 @@ export function FullArticleModal({
   }, []);
 
   useEffect(() => {
-    setTranslatedPatch(null);
     const prevVisible = wasVisibleRef.current;
     const prevId = prevArticleIdRef.current;
     wasVisibleRef.current = visible;
-    prevArticleIdRef.current = article?.id;
+    prevArticleIdRef.current = activeArticle?.id;
 
     // Stop active speech when this modal closes or switches to a different article
-    if ((prevVisible && !visible) || (visible && prevId && article?.id && prevId !== article.id)) {
+    if ((prevVisible && !visible) || (visible && prevId && activeArticle?.id && prevId !== activeArticle.id)) {
       void TtsService.stop();
     }
-  }, [article?.id, visible]);
+  }, [activeArticle?.id, visible]);
 
   useEffect(() => {
-    if (!visible || !article || isTelugu) return;
-    if (article.title_en && article.content_en) return;
+    if (!visible || !activeArticle) return;
     let cancelled = false;
-    TranslationService.translateArticle(article).then((enriched) => {
+    NtodayApiService.fetchArticleById(activeArticle.id)
+      .then((fresh) => {
+        if (!cancelled && fresh) {
+          setFetchedDetailEntry({
+            articleId: activeArticle.id,
+            patch: {
+              content: fresh.content || activeArticle.content,
+              summary: fresh.summary || activeArticle.summary,
+              reporterId: fresh.reporterId || activeArticle.reporterId,
+              reporterDesignation: fresh.reporterDesignation || activeArticle.reporterDesignation,
+              reporterProfileUrl: fresh.reporterProfileUrl || activeArticle.reporterProfileUrl,
+              authorAvatar: fresh.authorAvatar || activeArticle.authorAvatar,
+              district: fresh.district || activeArticle.district,
+              mandal: fresh.mandal || activeArticle.mandal,
+            },
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, activeArticle]);
+
+  useEffect(() => {
+    if (!visible || !activeArticle || isTelugu) return;
+    if (activeArticle.title_en && activeArticle.content_en) return;
+    let cancelled = false;
+    TranslationService.translateArticle(activeArticle).then((enriched) => {
       if (!cancelled) {
-        setTranslatedPatch({
-          title_en: enriched.title_en,
-          content_en: enriched.content_en,
-          category_en: enriched.category_en,
-          authorDesk_en: enriched.authorDesk_en,
-          authorName_en: enriched.authorName_en,
+        setTranslatedEntry({
+          articleId: activeArticle.id,
+          patch: {
+            title_en: enriched.title_en,
+            content_en: enriched.content_en,
+            category_en: enriched.category_en,
+            authorDesk_en: enriched.authorDesk_en,
+            authorName_en: enriched.authorName_en,
+          },
         });
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [visible, article?.id, isTelugu]);
+  }, [visible, activeArticle, isTelugu]);
 
-  if (!article) return null;
+  if (!activeArticle) return null;
 
-  const effectiveArticle: NewsArticle = translatedPatch
-    ? { ...article, ...translatedPatch }
-    : article;
+  const activePatch = translatedEntry?.articleId === activeArticle.id ? translatedEntry.patch : null;
+  const fetchedDetailPatch =
+    fetchedDetailEntry?.articleId === activeArticle.id ? fetchedDetailEntry.patch : null;
+  const effectiveArticle: NewsArticle = {
+    ...activeArticle,
+    ...(fetchedDetailPatch || {}),
+    ...(activePatch || {}),
+  };
 
   const displayTitle = !isTelugu && effectiveArticle.title_en
     ? effectiveArticle.title_en
@@ -108,51 +172,31 @@ export function FullArticleModal({
   const displayCategory = !isTelugu
     ? (effectiveArticle.category_en || effectiveArticle.category || 'News')
     : (effectiveArticle.category || 'వార్తలు');
-  const paragraphs = fullContent
+  const parsedParagraphs = fullContent
     .split(/\n+/)
     .map((p) => p.trim())
     .filter((p) => p.length > 0);
+  const paragraphs =
+    parsedParagraphs.length > 0
+      ? parsedParagraphs
+      : [effectiveArticle.summary || displayTitle].filter(Boolean);
 
-  const getShareUrl = () => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
-      return `${window.location.origin}/news/${article.id}`;
-    }
-    return `${APP_CONFIG.webBaseUrl}/news/${article.id}`;
-  };
-
-  const handleShare = async () => {
-    try {
-      const shareUrl = getShareUrl();
-      const prompt = isTelugu ? 'పూర్తి వివరాలు NTODAY NEWS లో చదవండి:' : 'Read full story on NTODAY NEWS:';
-      await Share.share({
-        message: `${displayTitle}\n\n${prompt}\n${shareUrl}`,
-        url: shareUrl,
-        title: displayTitle,
-      });
-    } catch {
-      // ignore
-    }
+  const handleShare = () => {
+    void shareArticleViaSystem(displayTitle, activeArticle.id, shareCardRef);
   };
 
   const handleWhatsAppShare = () => {
-    const shareUrl = getShareUrl();
-    const prompt = isTelugu ? '👉 పూర్తి వార్త కోసం NTODAY NEWS చూడండి:' : '👉 Read full story on NTODAY NEWS:';
-    const text = encodeURIComponent(
-      `*${displayTitle}*\n\n${paragraphs[0] || ''}\n\n${prompt}\n${shareUrl}`
-    );
-    Linking.openURL(`whatsapp://send?text=${text}`).catch(() => {
-      handleShare();
-    });
+    void shareArticleViaWhatsApp(displayTitle, activeArticle.id, shareCardRef);
   };
 
-  const isThisArticleSession = ttsSnapshot.articleId === article.id;
+  const isThisArticleSession = ttsSnapshot.articleId === activeArticle.id;
   const isPlayingThisArticle = isThisArticleSession && ttsSnapshot.status === 'playing';
   const isPausedThisArticle = isThisArticleSession && ttsSnapshot.status === 'paused';
   const isPreparingThisArticle = isThisArticleSession && ttsSnapshot.status === 'preparing';
 
   const startArticleSpeech = () => {
     void TtsService.playArticle({
-      articleId: article.id,
+      articleId: activeArticle.id,
       title: displayTitle,
       body: fullContent,
       sourceLanguageHint: isTelugu ? 'te' : 'en',
@@ -176,8 +220,68 @@ export function FullArticleModal({
   };
 
   const handleCloseModal = () => {
+    setShowLoginPrompt(false);
+    setShowReporterProfile(false);
+    setSelectedArticleOverride(null);
     void TtsService.stop();
     onClose();
+  };
+
+  const effectiveBookmarked = activeArticle
+    ? user
+      ? isNewsSaved(activeArticle.id)
+      : false
+    : isBookmarked;
+
+  const handleBookmarkPress = async () => {
+    if (!activeArticle || savingBookmark) return;
+
+    if (!user) {
+      clearLoginError();
+      setShowLoginPrompt(true);
+      return;
+    }
+
+    setSavingBookmark(true);
+    try {
+      const nextSaved = await toggleSaveWithAuth(activeArticle.id);
+      if (typeof nextSaved === 'boolean') {
+        onBookmarkChange?.(activeArticle.id, nextSaved);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof AuthApiError
+          ? err.message
+          : isTelugu
+          ? 'వార్తను సేవ్ చేయడంలో లోపం జరిగింది.'
+          : 'Could not update saved status. Please try again.';
+      Alert.alert(isTelugu ? 'లోపం' : 'Save Error', msg);
+    } finally {
+      setSavingBookmark(false);
+    }
+  };
+
+  const handleOverlayGoogleSignIn = async () => {
+    const signedIn = await signInWithGoogleNow();
+    if (!signedIn || !activeArticle) return;
+
+    setShowLoginPrompt(false);
+    setSavingBookmark(true);
+    try {
+      await UserFeaturesService.saveNews(activeArticle.id);
+      await refreshSavedNewsIds();
+      onBookmarkChange?.(activeArticle.id, true);
+    } catch (err) {
+      const msg =
+        err instanceof AuthApiError
+          ? err.message
+          : isTelugu
+          ? 'లాగిన్ తర్వాత సేవ్ చేయడంలో లోపం జరిగింది.'
+          : 'Signed in, but could not save the article. Please try again.';
+      Alert.alert(isTelugu ? 'లోపం' : 'Save Error', msg);
+    } finally {
+      setSavingBookmark(false);
+    }
   };
 
   const listenLabel = isPlayingThisArticle
@@ -204,7 +308,7 @@ export function FullArticleModal({
   ).trim();
   const isGenericChannelName = !rawAuthor || rawAuthor.toLowerCase().includes('ntoday');
   const reporterName = isGenericChannelName ? (rawDesk || (isTelugu ? 'డెస్క్' : 'Desk')) : rawAuthor;
-  const reporterDesk = isGenericChannelName ? '' : rawDesk;
+  const reporterDesk = formatReporterDesignation(effectiveArticle, isTelugu);
 
   return (
     <Modal
@@ -248,6 +352,38 @@ export function FullArticleModal({
           </View>
 
           <View style={styles.headerRightActions}>
+            {/* 0. Save / Bookmark button */}
+            <TouchableOpacity
+              style={[
+                styles.headerActionBtn,
+                { backgroundColor: palette.surfaceElevated },
+                effectiveBookmarked && { backgroundColor: 'rgba(37, 99, 235, 0.16)' },
+              ]}
+              onPress={handleBookmarkPress}
+              disabled={savingBookmark}
+              activeOpacity={0.7}
+              hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={
+                effectiveBookmarked
+                  ? isTelugu
+                    ? 'సేవ్ చేసినదాన్ని తీసివేయండి'
+                    : 'Remove saved news'
+                  : isTelugu
+                  ? 'వార్తను సేవ్ చేయండి'
+                  : 'Save news'
+              }>
+              {savingBookmark ? (
+                <ActivityIndicator size="small" color={isLight ? '#2563EB' : '#3B82F6'} />
+              ) : (
+                <Ionicons
+                  name={effectiveBookmarked ? 'bookmark' : 'bookmark-outline'}
+                  size={18}
+                  color={effectiveBookmarked ? (isLight ? '#2563EB' : '#3B82F6') : palette.textPrimary}
+                />
+              )}
+            </TouchableOpacity>
+
             {/* 1. Existing Share button */}
             <TouchableOpacity
               style={[styles.headerActionBtn, { backgroundColor: palette.surfaceElevated }]}
@@ -324,7 +460,7 @@ export function FullArticleModal({
           {/* Hero News Photo */}
           <View style={styles.heroImageWrapper}>
             <Image
-              source={{ uri: article.imageUrl }}
+              source={{ uri: effectiveArticle.imageUrl }}
               style={styles.heroImage}
               resizeMode="cover"
             />
@@ -347,35 +483,54 @@ export function FullArticleModal({
             {displayTitle}
           </Text>
 
-          {/* Reporter & Metadata Bar */}
-          <View
+          {/* Clickable Reporter & Designation Card -> Opens Reporter Profile */}
+          <TouchableOpacity
             style={[
               styles.reporterMetaBar,
               { backgroundColor: palette.surface, borderColor: palette.border },
-            ]}>
+            ]}
+            onPress={() => setShowReporterProfile(true)}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isTelugu
+                ? `${reporterName} - ${reporterDesk} ప్రొఫైల్ చూడండి`
+                : `Open ${reporterName} profile`
+            }>
             <View style={styles.reporterInfoLeft}>
-              <Image
-                source={require('../../assets/images/ntoday-reporter-mic.png')}
-                style={styles.reporterMicIcon}
-                resizeMode="contain"
-              />
-              <View>
-                <Text style={[styles.reporterNameText, { color: palette.textPrimary }]}>
+              {effectiveArticle.authorAvatar ? (
+                <Image
+                  source={{ uri: effectiveArticle.authorAvatar }}
+                  style={styles.reporterAvatarImg}
+                  resizeMode="cover"
+                />
+              ) : (
+                <Image
+                  source={require('../../assets/images/ntoday-reporter-mic.png')}
+                  style={styles.reporterMicIcon}
+                  resizeMode="contain"
+                />
+              )}
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.reporterNameText, { color: palette.textPrimary }]} numberOfLines={1}>
                   {reporterName}
                 </Text>
-                <Text style={[styles.reporterDeskText, { color: palette.textMuted }]}>
-                  {reporterDesk}
-                </Text>
+                <View style={styles.reporterDesignationRow}>
+                  <Text style={styles.reporterDesignationText} numberOfLines={2}>
+                    {reporterDesk}
+                  </Text>
+                  <Ionicons name="chevron-forward" size={13} color="#E50914" />
+                </View>
               </View>
             </View>
 
             <View style={styles.pubTimeBox}>
               <Ionicons name="time-outline" size={13} color={palette.textMuted} />
               <Text style={[styles.pubTimeText, { color: palette.textMuted }]}>
-                {article.timeAgo || 'Just now'}
+                {effectiveArticle.timeAgo || 'Just now'}
               </Text>
             </View>
-          </View>
+          </TouchableOpacity>
 
           <View style={[styles.divider, { backgroundColor: palette.border }]} />
 
@@ -472,6 +627,47 @@ export function FullArticleModal({
             onRetry={startArticleSpeech}
           />
         ) : null}
+
+        <GoogleLoginPromptModal
+          visible={visible && showLoginPrompt}
+          asOverlay
+          reason={
+            isTelugu
+              ? 'ఈ వార్తను సేవ్ చేయడానికి Google తో సైన్ ఇన్ చేయండి.'
+              : 'Sign in with Google to save this news story for later reading.'
+          }
+          loading={isLoggingIn}
+          errorMessage={loginError}
+          onSignIn={handleOverlayGoogleSignIn}
+          onDismiss={() => {
+            setShowLoginPrompt(false);
+            clearLoginError();
+          }}
+        />
+
+        <ReporterProfileModal
+          visible={visible && showReporterProfile}
+          article={effectiveArticle}
+          isTelugu={isTelugu}
+          onClose={() => setShowReporterProfile(false)}
+          onSelectArticle={(chosen) => {
+            setShowReporterProfile(false);
+            setSelectedArticleOverride(chosen);
+          }}
+        />
+
+        {/* Hidden Way2News-style Screenshot Template for WhatsApp / Share */}
+        <View style={styles.hiddenCaptureHost}>
+          <ShareNewsCard
+            ref={shareCardRef}
+            article={effectiveArticle}
+            displayTitle={displayTitle}
+            displayBody={fullContent}
+            displayCategory={displayCategory}
+            reporterLabel={`${reporterName} • ${reporterDesk}`}
+            isTelugu={isTelugu}
+          />
+        </View>
       </View>
     </Modal>
   );
@@ -542,8 +738,8 @@ const styles = StyleSheet.create({
     borderColor: '#3F3F46',
   },
   headerListenBtnActive: {
-    backgroundColor: '#E50914',
-    borderColor: '#E50914',
+    backgroundColor: '#2563EB',
+    borderColor: '#2563EB',
   },
   headerListenBtnPaused: {
     backgroundColor: '#0A1E46',
@@ -610,21 +806,47 @@ const styles = StyleSheet.create({
   reporterInfoLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
+    flex: 1,
+    paddingRight: 8,
+  },
+  reporterAvatarImg: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#27272A',
   },
   reporterMicIcon: {
-    width: 20,
-    height: 20,
+    width: 24,
+    height: 24,
   },
   reporterNameText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
+  },
+  reporterDesignationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    marginTop: 2,
+  },
+  reporterDesignationText: {
+    color: '#E50914',
+    fontSize: 11.5,
+    fontWeight: '700',
+    flexShrink: 1,
   },
   reporterDeskText: {
     color: '#A1A1AA',
     fontSize: 10.5,
     fontWeight: '500',
+  },
+  hiddenCaptureHost: {
+    position: 'absolute',
+    top: 0,
+    left: -10000,
+    width: 390,
   },
   pubTimeBox: {
     flexDirection: 'row',
@@ -714,8 +936,8 @@ const styles = StyleSheet.create({
     borderRadius: 20,
   },
   listenSharePillActive: {
-    backgroundColor: '#E50914',
-    borderColor: '#E50914',
+    backgroundColor: '#2563EB',
+    borderColor: '#2563EB',
   },
   listenSharePillText: {
     color: '#FFFFFF',

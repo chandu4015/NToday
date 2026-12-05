@@ -8,10 +8,31 @@ export const APP_CONFIG = {
   supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL?.trim() || '',
   supabaseAnonKey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY?.trim() || '',
 
-  // Public web base URL for sharing and deep links
-  webBaseUrl: process.env.EXPO_PUBLIC_WEB_URL?.trim() || 'https://ntoday-news-mobile.vercel.app',
+  // Public web & App Link base URL for sharing and deep links
+  webBaseUrl: process.env.EXPO_PUBLIC_WEB_URL?.trim() || 'https://ntodaynews.com',
   apiBaseUrl: process.env.EXPO_PUBLIC_API_URL?.trim() || 'https://ntodaynews.com/api',
   deepLinkScheme: 'ntoday',
+  androidPackage: 'com.ntodaynews.app',
+  playStoreUrl:
+    process.env.EXPO_PUBLIC_PLAY_STORE_URL?.trim() ||
+    'https://play.google.com/store/apps/details?id=com.ntodaynews.app',
+  appStoreUrl: process.env.EXPO_PUBLIC_APP_STORE_URL?.trim() || '',
+
+  // Auth & User Features Backend (Node.js/Express + MySQL module)
+  // Change this single URL (or EXPO_PUBLIC_AUTH_API_URL in .env) for dev/staging/production.
+  authApiBaseUrl: (
+    process.env.EXPO_PUBLIC_AUTH_API_URL?.trim() || 'http://10.0.2.2:4000'
+  ).replace(/\/+$/, ''),
+
+  // Google Cloud Console OAuth Client IDs (paste real values in .env or here)
+  googleAuth: {
+    webClientId:
+      process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID?.trim() ||
+      'REPLACE_WITH_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com',
+    iosClientId:
+      process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID?.trim() ||
+      'REPLACE_WITH_GOOGLE_IOS_CLIENT_ID.apps.googleusercontent.com',
+  },
 
   // Official verified URLs from ntodaynews.com
   officialLinks: {
@@ -24,6 +45,11 @@ export const APP_CONFIG = {
     facebook: 'https://www.facebook.com/share/156vzUPBsQ/',
     youtube: 'https://youtube.com/@ntodaynews?si=XcGJOnHJ2MGzT0MF',
     instagram: 'https://www.instagram.com/ntoday_news?utm_source=qr&igsh=bHp0M2x5dTIydXYy',
+  },
+
+  // Feature flags
+  features: {
+    shortsEnabled: false,
   },
 
   // Pagination defaults

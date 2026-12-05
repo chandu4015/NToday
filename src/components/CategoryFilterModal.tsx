@@ -15,6 +15,7 @@ import { NtodayApiService } from '@/services/ntodayApiService';
 import { NewsCategory } from '@/types/news';
 import { useLanguage } from '@/context/LanguageContext';
 import { usePreferences } from '@/context/PreferencesContext';
+import { APP_CONFIG } from '@/config/appConfig';
 
 interface CategoryFilterModalProps {
   visible: boolean;
@@ -78,7 +79,7 @@ export function CategoryFilterModal({
 
   useEffect(() => {
     if (visible && categories.length <= 1) {
-      loadLiveCategories(true);
+      void Promise.resolve().then(() => loadLiveCategories(true));
     }
   }, [visible, categories.length, loadLiveCategories]);
 
@@ -106,21 +107,21 @@ export function CategoryFilterModal({
 
           {loading && categories.length <= 1 ? (
             <View style={styles.loadingBox}>
-              <ActivityIndicator size="small" color="#E50914" />
+              <ActivityIndicator size="small" color={isLight ? '#2563EB' : '#3B82F6'} />
               <Text style={[styles.loadingText, { color: palette.textMuted }]}>
                 {t.loadingCategories}
               </Text>
             </View>
           ) : (
             <ScrollView contentContainerStyle={styles.list}>
-              {onOpenShorts ? (
+              {APP_CONFIG.features.shortsEnabled && onOpenShorts ? (
                 <TouchableOpacity
                   style={[
                     styles.categoryItem,
                     {
-                      backgroundColor: isLight ? '#FEF2F2' : '#261216',
+                      backgroundColor: isLight ? '#EFF6FF' : '#111C38',
                       borderWidth: 1,
-                      borderColor: '#E50914',
+                      borderColor: isLight ? '#2563EB' : '#3B82F6',
                     },
                   ]}
                   onPress={() => {
@@ -140,7 +141,7 @@ export function CategoryFilterModal({
                       </Text>
                     </View>
                   </View>
-                  <Ionicons name="chevron-forward" size={18} color="#E50914" />
+                  <Ionicons name="chevron-forward" size={18} color={isLight ? '#2563EB' : '#3B82F6'} />
                 </TouchableOpacity>
               ) : null}
 
@@ -164,7 +165,7 @@ export function CategoryFilterModal({
                       { backgroundColor: isLight ? '#F8FAFC' : '#1c1c20' },
                       isSelected && [
                         styles.categoryItemActive,
-                        isLight && { backgroundColor: '#FEF2F2' },
+                        isLight && { backgroundColor: '#EFF6FF' },
                       ],
                     ]}
                     onPress={() => {
@@ -197,7 +198,9 @@ export function CategoryFilterModal({
                         {displayName}
                       </Text>
                     </View>
-                    {isSelected && <Ionicons name="checkmark-circle" size={22} color="#E50914" />}
+                    {isSelected && (
+                      <Ionicons name="checkmark-circle" size={22} color={isLight ? '#2563EB' : '#3B82F6'} />
+                    )}
                   </TouchableOpacity>
                 );
               })}
@@ -280,7 +283,7 @@ const styles = StyleSheet.create({
   categoryItemActive: {
     backgroundColor: '#27272a',
     borderWidth: 1,
-    borderColor: '#E50914',
+    borderColor: '#2563EB',
   },
   categoryLeft: {
     flexDirection: 'row',
@@ -295,7 +298,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   iconCircleActive: {
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
   },
   iconCircleInactive: {
     backgroundColor: '#27272a',

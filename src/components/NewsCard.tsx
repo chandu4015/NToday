@@ -1,36 +1,31 @@
 import React, { useState, useEffect, useRef } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  TouchableOpacity,
-  Pressable,
-  Image,
-  Share,
-  Linking,
-  Platform,
-  useWindowDimensions,
-} from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Pressable, Image, Platform, Modal, Alert, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { NewsArticle, NewsComment } from '@/types/news';
-import { APP_CONFIG } from '@/config/appConfig';
 import { Colors } from '@/constants/theme';
+import { shareArticleViaSystem, shareArticleViaWhatsApp } from '@/utils/shareArticle';
+import { downloadNewsImageToGallery } from '@/utils/downloadImage';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { MediaViewer } from './MediaViewer';
 import { CommentsModal } from './CommentsModal';
 import { FullArticleModal } from './FullArticleModal';
 import { CardAudioPlayerBar } from './CardAudioPlayerBar';
+import { ShareNewsCard } from './ShareNewsCard';
 import { TranslationService } from '@/services/translationService';
 import { LikesService } from '@/services/likesService';
 import { StorageService } from '@/services/storageService';
 import { NtodayApiService } from '@/services/ntodayApiService';
+import { UserFeaturesService } from '@/services/userFeaturesService';
+import { AuthApiError } from '@/services/authApiClient';
 import {
   TtsPlaybackSnapshot,
   TtsService,
   getNextPlaybackRate,
 } from '@/services/ttsService';
 import { useLanguage } from '@/context/LanguageContext';
+import { useAuth } from '@/context/AuthContext';
+import { APP_CONFIG } from '@/config/appConfig';
 
 export interface TemplateMetrics {
   photoRatio: number;
@@ -140,6 +135,7 @@ interface NewsCardProps {
   } | void>;
   onCardPress?: () => void;
   onOpenShorts?: () => void;
+  bottomSafeAreaHandled?: boolean;
 }
 
 export function NewsCard({
@@ -155,8 +151,10 @@ export function NewsCard({
   onToggleLike,
   onCardPress,
   onOpenShorts,
+  bottomSafeAreaHandled = false,
 }: NewsCardProps) {
   const { isTelugu, t } = useLanguage();
+  const { user, isNewsSaved, isNewsLiked, toggleSaveWithAuth, syncUserLike } = useAuth();
   const colorScheme = useColorScheme();
   const theme = colorScheme === 'dark' ? Colors.dark : Colors.light;
   const insets = useSafeAreaInsets();
@@ -164,8 +162,10 @@ export function NewsCard({
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const effectiveWidth = cardWidth || (Platform.OS === 'web' ? Math.min(windowWidth, 480) : windowWidth);
   const effectiveHeight = cardHeight || (windowHeight > 0 ? windowHeight - 56 : 700);
-  const actionBarLift = Math.min(26, Math.max(insets.bottom + 6, 16));
-  const actionBarHeight = 58;
+  const actionBarLift = bottomSafeAreaHandled
+    ? 0
+    : Math.min(26, Math.max(insets.bottom + 6, 16));
+  const actionBarHeight = bottomSafeAreaHandled ? 56 : 58;
   const bottomReservedHeight = actionBarHeight + actionBarLift + 4;
 
   // Compute fixed template metrics once from effectiveHeight and effectiveWidth
@@ -179,41 +179,57 @@ export function NewsCard({
   } = template;
 
   // Dynamic exact body line count so text fills available vertical space without ever overlapping the Read More pill
-  const reservedChromeHeight = bottomReservedHeight + photoHeight + 46 + 40 + (2 * headlineLineHeight + 6);
-  const availableBodyHeight = Math.max(80, effectiveHeight - reservedChromeHeight);
-  const maxBodyLines = Math.max(4, Math.floor(availableBodyHeight / bodyLineHeight));
+  const reservedChromeHeight = bottomReservedHeight + photoHeight + 48 + 44 + (2 * headlineLineHeight + 6);
+  const availableBodyHeight = Math.max(68, effectiveHeight - reservedChromeHeight);
+  const maxBodyLines = Math.max(3, Math.floor(availableBodyHeight / bodyLineHeight));
 
   const [likes, setLikes] = useState(article.likesCount || 0);
-  const [hasLiked, setHasLiked] = useState(article.isLiked ?? false);
+  const accountLiked = user ? isNewsLiked(article.id) : false;
+  const [hasLiked, setHasLiked] = useState(Boolean(article.isLiked));
+  const effectiveHasLiked = user ? accountLiked : hasLiked;
   const [hasDisliked, setHasDisliked] = useState(article.isDisliked ?? false);
   const [dislikes, setDislikes] = useState(article.dislikesCount || 0);
   const [viewsCount, setViewsCount] = useState(article.viewsCount || 0);
-  const [isBookmarked, setIsBookmarked] = useState(article.isBookmarked ?? false);
+  const authSaved = user ? isNewsSaved(article.id) : false;
+  const isBookmarked = authSaved;
   const [showCommentsModal, setShowCommentsModal] = useState(false);
   const [showFullArticleModal, setShowFullArticleModal] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [isSavingBookmark, setIsSavingBookmark] = useState(false);
+  const [isDownloadingImage, setIsDownloadingImage] = useState(false);
+  const [showImageLightbox, setShowImageLightbox] = useState(false);
   const [ttsSnapshot, setTtsSnapshot] = useState<TtsPlaybackSnapshot>(() => TtsService.getSnapshot());
   const prevIsActiveRef = useRef(isActive);
+  const shareCardRef = useRef<React.ComponentRef<typeof View>>(null);
   const [comments, setComments] = useState<NewsComment[]>(article.comments || []);
   const [commentsCount, setCommentsCount] = useState<number>(
     Math.max(article.commentsCount || 0, (article.comments || []).length)
   );
-  const [translatedPatch, setTranslatedPatch] = useState<Partial<NewsArticle> | null>(null);
+  const [translatedEntry, setTranslatedEntry] = useState<{
+    articleId: string;
+    patch: Partial<NewsArticle>;
+  } | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
 
   // Sync state when article prop changes
   useEffect(() => {
-    setLikes(article.likesCount || 0);
-    setDislikes(article.dislikesCount || 0);
-    setViewsCount(article.viewsCount || 0);
-    setHasLiked(article.isLiked ?? false);
-    setHasDisliked(article.isDisliked ?? false);
-    setIsBookmarked(article.isBookmarked ?? false);
-    setCommentsCount(Math.max(article.commentsCount || 0, (article.comments || []).length));
-    setTranslatedPatch(null);
-    if (article.comments) {
-      setComments(article.comments);
-    }
-  }, [article.id, article.likesCount, article.dislikesCount, article.viewsCount, article.isLiked, article.isDisliked, article.isBookmarked, article.commentsCount, article.comments]);
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      setLikes(article.likesCount || 0);
+      setDislikes(article.dislikesCount || 0);
+      setViewsCount(article.viewsCount || 0);
+      setHasLiked(article.isLiked ?? false);
+      setHasDisliked(article.isDisliked ?? false);
+      setCommentsCount(Math.max(article.commentsCount || 0, (article.comments || []).length));
+      if (article.comments) {
+        setComments(article.comments);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [article.id, article.likesCount, article.dislikesCount, article.viewsCount, article.isLiked, article.isDisliked, article.commentsCount, article.comments]);
 
   // Dynamic on-demand translation to English when English mode is active
   useEffect(() => {
@@ -221,31 +237,38 @@ export function NewsCard({
     if (article.title_en && article.content_en) return;
 
     let cancelled = false;
-    setIsTranslating(true);
-    TranslationService.translateArticle(article)
-      .then((enriched) => {
+    void Promise.resolve().then(async () => {
+      if (cancelled) return;
+      setIsTranslating(true);
+      try {
+        const enriched = await TranslationService.translateArticle(article);
         if (!cancelled) {
-          setTranslatedPatch({
-            title_en: enriched.title_en,
-            content_en: enriched.content_en,
-            summary_en: enriched.summary_en,
-            category_en: enriched.category_en,
-            authorDesk_en: enriched.authorDesk_en,
-            authorName_en: enriched.authorName_en,
+          setTranslatedEntry({
+            articleId: article.id,
+            patch: {
+              title_en: enriched.title_en,
+              content_en: enriched.content_en,
+              summary_en: enriched.summary_en,
+              category_en: enriched.category_en,
+              authorDesk_en: enriched.authorDesk_en,
+              authorName_en: enriched.authorName_en,
+            },
           });
         }
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setIsTranslating(false);
-      });
+      }
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [isTelugu, article.id, article.title_en, article.content_en]);
+  }, [isTelugu, article]);
 
-  const effectiveArticle: NewsArticle = translatedPatch
-    ? { ...article, ...translatedPatch }
+  const activeTranslatedPatch =
+    translatedEntry?.articleId === article.id ? translatedEntry.patch : null;
+  const effectiveArticle: NewsArticle = activeTranslatedPatch
+    ? { ...article, ...activeTranslatedPatch }
     : article;
 
   // Dynamic bilingual text
@@ -293,11 +316,29 @@ export function NewsCard({
   }, [isActive, article.id]);
 
   const handleLike = () => {
+    const categoryLabel = !isTelugu
+      ? effectiveArticle.category_en || effectiveArticle.category || 'News'
+      : effectiveArticle.category || 'వార్తలు';
+    const metaPayload = {
+      id: article.id,
+      title: displayTitle,
+      imageUrl: article.imageUrl,
+      category: categoryLabel,
+    };
+
     if (onToggleLike) {
+      const optimisticNext = !effectiveHasLiked;
+      setHasLiked(optimisticNext);
+      if (user) {
+        void syncUserLike(metaPayload, optimisticNext);
+      }
       onToggleLike(article.id, likes).then((res) => {
         if (res) {
           setLikes(res.newCount);
           setHasLiked(res.isLiked);
+          if (user) {
+            void syncUserLike(metaPayload, res.isLiked);
+          }
           if (typeof res.isDisliked === 'boolean') setHasDisliked(res.isDisliked);
           if (typeof res.dislikesCount === 'number') setDislikes(res.dislikesCount);
         }
@@ -309,12 +350,15 @@ export function NewsCard({
       return;
     }
 
-    const nextLiked = !hasLiked;
+    const nextLiked = !effectiveHasLiked;
     setHasLiked(nextLiked);
     setLikes(nextLiked ? likes + 1 : Math.max(0, likes - 1));
     if (nextLiked && hasDisliked) {
       setHasDisliked(false);
       setDislikes((d) => Math.max(0, d - 1));
+    }
+    if (user) {
+      void syncUserLike(metaPayload, nextLiked);
     }
     StorageService.getDeviceId().then((devId) => {
       LikesService.toggleReaction(article.id, devId, 'like').then((res) => {
@@ -323,18 +367,35 @@ export function NewsCard({
           setDislikes(res.dislikesCount);
           setHasLiked(res.isLiked);
           setHasDisliked(res.isDisliked);
+          if (user) {
+            void syncUserLike(metaPayload, res.isLiked);
+          }
         }
       });
     });
   };
 
   const handleDislike = () => {
+    const categoryLabel = !isTelugu
+      ? effectiveArticle.category_en || effectiveArticle.category || 'News'
+      : effectiveArticle.category || 'వార్తలు';
     const nextDisliked = !hasDisliked;
     setHasDisliked(nextDisliked);
     setDislikes((d) => (nextDisliked ? d + 1 : Math.max(0, d - 1)));
-    if (nextDisliked && hasLiked) {
+    if (nextDisliked && effectiveHasLiked) {
       setLikes((l) => Math.max(0, l - 1));
       setHasLiked(false);
+      if (user) {
+        void syncUserLike(
+          {
+            id: article.id,
+            title: displayTitle,
+            imageUrl: article.imageUrl,
+            category: categoryLabel,
+          },
+          false
+        );
+      }
     }
 
     StorageService.getDeviceId().then((devId) => {
@@ -344,41 +405,75 @@ export function NewsCard({
           setDislikes(res.dislikesCount);
           setHasLiked(res.isLiked);
           setHasDisliked(res.isDisliked);
+          if (user && !res.isLiked) {
+            void syncUserLike(
+              {
+                id: article.id,
+                title: displayTitle,
+                imageUrl: article.imageUrl,
+                category: categoryLabel,
+              },
+              false
+            );
+          }
         }
       });
     });
   };
 
-  const getShareUrl = () => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
-      return `${window.location.origin}/news/${article.id}`;
+  const handleSaveFromMenu = async () => {
+    if (isSavingBookmark) return;
+    setShowMoreMenu(false);
+    setIsSavingBookmark(true);
+    try {
+      const nextSaved = await toggleSaveWithAuth(article.id);
+      if (typeof nextSaved === 'boolean') {
+        onBookmarkChange?.(article.id, nextSaved);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof AuthApiError
+          ? err.message
+          : isTelugu
+          ? 'వార్తను సేవ్ చేయడంలో లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.'
+          : 'Could not save this article. Please check your connection and try again.';
+      Alert.alert(isTelugu ? 'సేవ్ కాలేదు' : 'Could Not Save', msg);
+    } finally {
+      setIsSavingBookmark(false);
     }
-    return `${APP_CONFIG.webBaseUrl}/news/${article.id}`;
   };
 
-  const handleShare = async () => {
+  const handleDownloadImageToGallery = async () => {
+    if (isDownloadingImage) return;
+    setShowMoreMenu(false);
+    setIsDownloadingImage(true);
     try {
-      const shareUrl = getShareUrl();
-      const prompt = isTelugu ? 'పూర్తి వివరాలు NTODAY NEWS లో చదవండి:' : 'Read full story on NTODAY NEWS:';
-      await Share.share({
-        message: `${displayTitle}\n\n${prompt}\n${shareUrl}`,
-        url: shareUrl,
-        title: displayTitle,
-      });
-    } catch {
-      // ignore
+      const result = await downloadNewsImageToGallery(
+        article.imageUrl,
+        article.id,
+        isTelugu
+      );
+      Alert.alert(
+        result.ok
+          ? isTelugu
+            ? 'డౌన్‌లోడ్ పూర్తయింది'
+            : 'Saved to Gallery'
+          : isTelugu
+          ? 'సమాచారం'
+          : 'Notice',
+        result.message
+      );
+    } finally {
+      setIsDownloadingImage(false);
     }
+  };
+
+  const handleShare = () => {
+    void shareArticleViaSystem(displayTitle, article.id, isActive ? shareCardRef : undefined);
   };
 
   const handleWhatsAppShare = () => {
-    const shareUrl = getShareUrl();
-    const prompt = isTelugu ? '👉 పూర్తి వార్త కోసం NTODAY NEWS చూడండి:' : '👉 Read full story on NTODAY NEWS:';
-    const text = encodeURIComponent(
-      `*${displayTitle}*\n\n${displayBody.substring(0, 160)}...\n\n${prompt}\n${shareUrl}`
-    );
-    Linking.openURL(`whatsapp://send?text=${text}`).catch(() => {
-      handleShare();
-    });
+    void shareArticleViaWhatsApp(displayTitle, article.id, isActive ? shareCardRef : undefined);
   };
 
   const isCardAudioVisible =
@@ -530,6 +625,8 @@ export function NewsCard({
             article={article}
             height={photoHeight}
             isActive={isActive}
+            onSingleTap={onCardPress}
+            onDoubleTap={() => setShowImageLightbox(true)}
           />
           {/* 1. Enlarged Transparent Channel Brand Logo at TOP-LEFT of photo */}
           <View style={styles.photoTopBrandBadge} pointerEvents="none">
@@ -599,6 +696,9 @@ export function NewsCard({
               ]}
               onPress={() => {
                 setShowFullArticleModal(true);
+                if (user) {
+                  UserFeaturesService.recordView(article.id).catch(() => {});
+                }
                 NtodayApiService.fetchArticleById(article.id)
                   .then((fresh) => {
                     if (fresh && typeof fresh.viewsCount === 'number') {
@@ -618,11 +718,17 @@ export function NewsCard({
                 maxFontSizeMultiplier={1.15}>
                 {t.readMore}
               </Text>
-              <Ionicons name="arrow-forward-circle" size={16} color="#E50914" />
+              {colorScheme === 'dark' ? (
+                <View style={styles.readMoreArrowDarkWrap}>
+                  <Ionicons name="arrow-forward" size={12} color="#111827" />
+                </View>
+              ) : (
+                <Ionicons name="arrow-forward-circle" size={17} color="#111827" />
+              )}
             </TouchableOpacity>
-            {isTranslating && !isTelugu && (
+            {isTranslating && !isTelugu ? (
               <Text style={styles.translatingLabel}>{t.translating}</Text>
-            )}
+            ) : null}
           </View>
         </View>
 
@@ -644,15 +750,30 @@ export function NewsCard({
         </View>
       </Pressable>
 
-      {/* 5. FLOATING ROUNDED SYMMETRICAL ACTION BAR: Like, Dislike, Comment | WhatsApp (Center) | Speaker, Share */}
+      {/* 5. BOTTOM SYMMETRICAL ACTION BAR: Like, Dislike, Comment | WhatsApp (Center) | Shorts, Speaker, Share */}
       <View
         style={[
           styles.actionToolbar,
+          bottomSafeAreaHandled && styles.actionToolbarAttached,
           {
             bottom: actionBarLift,
             height: actionBarHeight,
-            backgroundColor: colorScheme === 'dark' ? '#1C1C22' : theme.surface,
-            borderColor: colorScheme === 'dark' ? 'rgba(255, 255, 255, 0.1)' : theme.border,
+            backgroundColor: bottomSafeAreaHandled
+              ? colorScheme === 'dark'
+                ? '#18181D'
+                : '#FFFFFF'
+              : colorScheme === 'dark'
+              ? '#1C1C22'
+              : theme.surface,
+            ...(bottomSafeAreaHandled
+              ? {
+                  borderTopColor:
+                    colorScheme === 'dark' ? 'rgba(255, 255, 255, 0.12)' : theme.border,
+                }
+              : {
+                  borderColor:
+                    colorScheme === 'dark' ? 'rgba(255, 255, 255, 0.1)' : theme.border,
+                }),
           },
         ]}>
         {/* Left Equal Half (flex: 1): Like, Dislike, Comment */}
@@ -665,12 +786,12 @@ export function NewsCard({
             accessibilityRole="button"
             accessibilityLabel={isTelugu ? 'లైక్' : 'Like'}>
             <Ionicons
-              name={hasLiked ? 'thumbs-up' : 'thumbs-up-outline'}
+              name={effectiveHasLiked ? 'thumbs-up' : 'thumbs-up-outline'}
               size={24}
-              color={hasLiked ? theme.brandRedBright : theme.iconColor}
+              color={effectiveHasLiked ? theme.likeGreen : theme.iconColor}
             />
             {likes > 0 ? (
-              <Text style={[styles.actionCountText, { color: hasLiked ? theme.brandRedBright : theme.iconColor }]} maxFontSizeMultiplier={1.1}>
+              <Text style={[styles.actionCountText, { color: effectiveHasLiked ? theme.likeGreen : theme.iconColor }]} maxFontSizeMultiplier={1.1}>
                 {formatCount(likes)}
               </Text>
             ) : null}
@@ -714,7 +835,10 @@ export function NewsCard({
         {/* 4. Exact Center: Prominent Emphasized WhatsApp Share CTA */}
         <View style={styles.centerWhatsAppContainer}>
           <TouchableOpacity
-            style={styles.whatsAppCircleBtn}
+            style={[
+              styles.whatsAppCircleBtn,
+              bottomSafeAreaHandled && styles.whatsAppCircleBtnAttached,
+            ]}
             onPress={handleWhatsAppShare}
             activeOpacity={0.85}
             accessibilityRole="button"
@@ -723,30 +847,45 @@ export function NewsCard({
           </TouchableOpacity>
         </View>
 
-        {/* Right Equal Half (flex: 1): Shorts Video (immediately after WhatsApp), Speaker, Share */}
+        {/* Right Equal Half (flex: 1): Speaker, Share */}
         <View style={styles.rightActionGroup}>
-          {/* 5. News Shorts Video Icon (immediately right of WhatsApp) */}
+          {APP_CONFIG.features.shortsEnabled && onOpenShorts ? (
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={onOpenShorts}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={isTelugu ? 'న్యూస్ షార్ట్స్' : 'Open News Shorts'}>
+              <View style={[styles.shortsVideoIcon, { borderColor: theme.iconColor }]}>
+                <Ionicons name="pause" size={11} color={theme.iconColor} />
+              </View>
+            </TouchableOpacity>
+          ) : null}
+
+          {/* 6. Speaker / Listen Audio (Matches toolbar icon tone) */}
           <TouchableOpacity
-            style={styles.iconBtn}
-            onPress={onOpenShorts}
+            style={[
+              styles.iconBtn,
+              isCardAudioVisible && { backgroundColor: 'rgba(148, 163, 184, 0.16)' },
+            ]}
+            onPress={handleListenPress}
             activeOpacity={0.7}
             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
             accessibilityRole="button"
-            accessibilityLabel={isTelugu ? 'న్యూస్ షార్ట్స్' : 'Open News Shorts'}>
-            <View style={[styles.shortsVideoIcon, { borderColor: theme.iconColor }]}>
-              <Ionicons name="pause" size={11} color={theme.iconColor} />
-            </View>
+            accessibilityLabel={isTelugu ? 'వార్తను వినండి' : 'Listen to article audio'}>
+            <Ionicons name="volume-high" size={23} color={theme.iconColor} />
           </TouchableOpacity>
 
-          {/* 6. Speaker / Listen Audio (Red Volume Symbol) */}
+          {/* 6b. Three Dots Options Menu (Save & Download Image) */}
           <TouchableOpacity
-            style={[styles.iconBtn, isCardAudioVisible && styles.speakerBtnActive]}
-            onPress={handleListenPress}
+            style={styles.iconBtn}
+            onPress={() => setShowMoreMenu(true)}
             activeOpacity={0.7}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
             accessibilityRole="button"
-            accessibilityLabel={isTelugu ? 'వార్తను వినండి' : 'Listen to article audio'}>
-            <Ionicons name="volume-high" size={23} color="#E50914" />
+            accessibilityLabel={isTelugu ? 'మరిన్ని ఎంపికలు' : 'More options'}>
+            <Ionicons name="ellipsis-vertical" size={20} color={theme.iconColor} />
           </TouchableOpacity>
 
           {/* 7. Blue Share Arrow */}
@@ -795,11 +934,166 @@ export function NewsCard({
         isTelugu={isTelugu}
         onClose={() => setShowFullArticleModal(false)}
         onBookmarkChange={(id, nextBookmarked) => {
-          setIsBookmarked(nextBookmarked);
           onBookmarkChange?.(id, nextBookmarked);
         }}
         isBookmarked={isBookmarked}
       />
+
+      {/* 8. THREE DOTS MENU SHEET (Save & Download Image to Gallery) */}
+      <Modal
+        visible={showMoreMenu}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowMoreMenu(false)}>
+        <Pressable
+          style={styles.moreMenuBackdrop}
+          onPress={() => setShowMoreMenu(false)}>
+          <Pressable
+            style={[
+              styles.moreMenuSheet,
+              {
+                backgroundColor: colorScheme === 'dark' ? '#18181D' : '#FFFFFF',
+                borderColor: theme.border,
+                paddingBottom: Math.max(insets.bottom, 16) + 8,
+              },
+            ]}
+            onPress={() => {}}>
+            <View style={styles.moreMenuHandle} />
+
+            <TouchableOpacity
+              style={styles.moreMenuItem}
+              onPress={() => void handleSaveFromMenu()}
+              disabled={isSavingBookmark}
+              activeOpacity={0.75}>
+              {isSavingBookmark ? (
+                <ActivityIndicator size="small" color={theme.royalBlue} />
+              ) : (
+                <Ionicons
+                  name={isBookmarked ? 'bookmark' : 'bookmark-outline'}
+                  size={21}
+                  color={isBookmarked ? theme.royalBlue : theme.text}
+                />
+              )}
+              <View style={styles.moreMenuTextCol}>
+                <Text style={[styles.moreMenuTitle, { color: theme.text }]}>
+                  {isBookmarked
+                    ? isTelugu
+                      ? 'సేవ్ చేసిన వార్త (తొలగించండి)'
+                      : 'Saved (Tap to Remove)'
+                    : isTelugu
+                    ? 'వార్తను సేవ్ చేయండి'
+                    : 'Save News'}
+                </Text>
+                <Text style={[styles.moreMenuSub, { color: theme.textMuted }]}>
+                  {isTelugu
+                    ? 'మీ ఖాతాలో తర్వాత చదవడానికి సేవ్ అవుతుంది'
+                    : 'Bookmark story inside your Account section'}
+                </Text>
+              </View>
+            </TouchableOpacity>
+
+            <View style={[styles.moreMenuDivider, { backgroundColor: theme.border }]} />
+
+            <TouchableOpacity
+              style={styles.moreMenuItem}
+              onPress={() => void handleDownloadImageToGallery()}
+              disabled={isDownloadingImage}
+              activeOpacity={0.75}>
+              {isDownloadingImage ? (
+                <ActivityIndicator size="small" color={theme.brandRedBright} />
+              ) : (
+                <Ionicons name="download-outline" size={21} color={theme.text} />
+              )}
+              <View style={styles.moreMenuTextCol}>
+                <Text style={[styles.moreMenuTitle, { color: theme.text }]}>
+                  {isDownloadingImage
+                    ? isTelugu
+                      ? 'డౌన్‌లోడ్ అవుతోంది...'
+                      : 'Downloading Image...'
+                    : isTelugu
+                    ? 'చిత్రాన్ని డౌన్‌లోడ్ చేయండి'
+                    : 'Download Image'}
+                </Text>
+                <Text style={[styles.moreMenuSub, { color: theme.textMuted }]}>
+                  {isTelugu
+                    ? 'వార్తా ఫోటోను మీ ఫోన్ గ్యాలరీలోకి సేవ్ చేస్తుంది'
+                    : 'Save news photo directly to phone gallery'}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* 9. DOUBLE-TAP CENTERED FULL-SCREEN IMAGE VIEWER */}
+      <Modal
+        visible={showImageLightbox}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowImageLightbox(false)}>
+        <View style={styles.lightboxOverlay}>
+          <View
+            style={[
+              styles.lightboxHeader,
+              { paddingTop: Math.max(insets.top, 14) },
+            ]}>
+            <TouchableOpacity
+              style={styles.lightboxBtn}
+              onPress={() => void handleDownloadImageToGallery()}
+              disabled={isDownloadingImage}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityLabel="Download image">
+              {isDownloadingImage ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Ionicons name="download-outline" size={22} color="#FFFFFF" />
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.lightboxBtn}
+              onPress={() => setShowImageLightbox(false)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityLabel="Close image preview">
+              <Ionicons name="close" size={24} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+
+          <Pressable
+            style={styles.lightboxCenter}
+            onPress={() => setShowImageLightbox(false)}>
+            <Image
+              source={{ uri: article.imageUrl }}
+              style={[
+                styles.lightboxImage,
+                { height: Math.round(windowHeight * 0.72) },
+              ]}
+              resizeMode="contain"
+            />
+          </Pressable>
+        </View>
+      </Modal>
+
+      {/* 10. OFF-SCREEN WAY2NEWS SCREENSHOT CARD FOR WHATSAPP / SHARE */}
+      {isActive ? (
+        <View style={styles.hiddenCaptureHost}>
+          <ShareNewsCard
+            ref={shareCardRef}
+            article={effectiveArticle}
+            displayTitle={displayTitle}
+            displayBody={displayBody}
+            displayCategory={
+              !isTelugu
+                ? effectiveArticle.category_en || effectiveArticle.category || 'News'
+                : effectiveArticle.category || 'వార్తలు'
+            }
+            reporterLabel={bottomBadgeLabel}
+            isTelugu={isTelugu}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -808,6 +1102,12 @@ const styles = StyleSheet.create({
   cardContainer: {
     overflow: 'hidden',
     position: 'relative',
+  },
+  hiddenCaptureHost: {
+    position: 'absolute',
+    top: 0,
+    left: -10000,
+    width: 390,
   },
   cardInteractiveBody: {
     width: '100%',
@@ -876,8 +1176,8 @@ const styles = StyleSheet.create({
     paddingLeft: 14,
     paddingRight: 14,
     paddingTop: 8,
-    paddingBottom: 38,
-    justifyContent: 'space-between',
+    paddingBottom: 36,
+    justifyContent: 'flex-start',
     overflow: 'hidden',
   },
   textWrapper: {
@@ -888,9 +1188,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 6,
-    marginBottom: 2,
-    zIndex: 2,
+    flexShrink: 0,
+    marginTop: 10,
+    marginBottom: 4,
+    zIndex: 6,
   },
   translatingLabel: {
     color: '#A1A1AA',
@@ -915,10 +1216,16 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 16,
     gap: 6,
-    marginTop: 6,
-    marginBottom: 2,
     borderWidth: 0.8,
     borderColor: '#3F3F46',
+  },
+  readMoreArrowDarkWrap: {
+    width: 17,
+    height: 17,
+    borderRadius: 8.5,
+    backgroundColor: '#F4F4F5',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   readMorePillText: {
     color: '#FFFFFF',
@@ -976,6 +1283,16 @@ const styles = StyleSheet.create({
     shadowRadius: 6,
     zIndex: 10,
   },
+  actionToolbarAttached: {
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: 0,
+    borderWidth: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    elevation: 0,
+    shadowOpacity: 0,
+  },
   leftActionGroup: {
     flex: 1,
     height: '100%',
@@ -1005,15 +1322,15 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   iconBtn: {
-    minWidth: 38,
+    minWidth: 32,
     height: 44,
-    paddingHorizontal: 4,
-    borderRadius: 22,
+    paddingHorizontal: 2,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
   speakerBtnActive: {
-    backgroundColor: 'rgba(229, 9, 20, 0.14)',
+    backgroundColor: 'rgba(37, 99, 235, 0.14)',
   },
   shortsVideoIcon: {
     width: 24,
@@ -1045,5 +1362,80 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.35,
     shadowRadius: 4,
+  },
+  whatsAppCircleBtnAttached: {
+    marginTop: -8,
+  },
+  moreMenuBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.52)',
+    justifyContent: 'flex-end',
+  },
+  moreMenuSheet: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderTopWidth: 1,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+  },
+  moreMenuHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#71717A',
+    alignSelf: 'center',
+    marginBottom: 12,
+  },
+  moreMenuItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingVertical: 14,
+  },
+  moreMenuTextCol: {
+    flex: 1,
+  },
+  moreMenuTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  moreMenuSub: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  moreMenuDivider: {
+    height: StyleSheet.hairlineWidth,
+  },
+  lightboxOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.95)',
+  },
+  lightboxHeader: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    zIndex: 20,
+  },
+  lightboxBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lightboxCenter: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  lightboxImage: {
+    width: '100%',
   },
 });

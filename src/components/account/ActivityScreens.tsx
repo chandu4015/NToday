@@ -7,7 +7,6 @@ import {
   TouchableOpacity,
   Image,
   ActivityIndicator,
-  Alert,
   Linking,
   Modal,
 } from 'react-native';
@@ -17,7 +16,6 @@ import { NewsArticle } from '@/types/news';
 import { NewsShort } from '@/types/shorts';
 import {
   SubmissionStatus,
-  UserCommentHistoryItem,
   UserProfile,
   UserSubmission,
 } from '@/types/user';
@@ -25,11 +23,30 @@ import { APP_CONFIG } from '@/config/appConfig';
 import { AccountService } from '@/services/accountService';
 import { ShortsService } from '@/services/shortsService';
 import { StorageService } from '@/services/storageService';
+import { UserFeaturesService } from '@/services/userFeaturesService';
+import { AuthApiError } from '@/services/authApiClient';
+import { useAuth } from '@/context/AuthContext';
 import {
   AccountBanner,
   AccountEmptyState,
   AccountSubHeader,
 } from './AccountShared';
+
+interface ActivityEntry {
+  newsId: string;
+  timestamp?: string;
+  fallbackTitle?: string;
+  fallbackImageUrl?: string;
+  article?: NewsArticle;
+}
+
+interface HydratedCommentRow {
+  id: string;
+  articleId: string;
+  articleTitle: string;
+  text: string;
+  createdAt: string;
+}
 
 const STATUS_META: Record<
   SubmissionStatus,
@@ -50,11 +67,13 @@ export function MySubmissionsScreen({
   palette,
   isTelugu,
   onBack,
+  onOpenReporterPanel,
 }: {
   profile: UserProfile | null;
   palette: AccountThemePalette;
   isTelugu: boolean;
   onBack: () => void;
+  onOpenReporterPanel?: () => void;
 }) {
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<UserSubmission[]>([]);
@@ -71,7 +90,7 @@ export function MySubmissionsScreen({
   }, [profile?.mobile]);
 
   useEffect(() => {
-    loadSubmissions();
+    void Promise.resolve().then(() => loadSubmissions());
   }, [loadSubmissions]);
 
   const filtered =
@@ -86,6 +105,28 @@ export function MySubmissionsScreen({
       />
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {onOpenReporterPanel ? (
+          <TouchableOpacity
+            style={{
+              backgroundColor: '#E50914',
+              borderRadius: 12,
+              paddingVertical: 12,
+              paddingHorizontal: 14,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              marginBottom: 12,
+            }}
+            onPress={onOpenReporterPanel}
+            activeOpacity={0.85}>
+            <Ionicons name="create-outline" size={18} color="#FFFFFF" />
+            <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '800' }}>
+              {isTelugu ? 'కొత్త వార్త రాయండి (రిపోర్టర్ ప్యానెల్)' : 'Write News Story (Reporter Panel)'}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+
         {!backendConfigured ? (
           <AccountBanner
             type="info"
@@ -246,113 +287,137 @@ export function ReadingHistoryScreen({
   isTelugu,
   onBack,
   onOpenArticle,
+  onOpenArticleById,
   onHistoryChanged,
 }: {
   palette: AccountThemePalette;
   isTelugu: boolean;
   onBack: () => void;
   onOpenArticle: (article: NewsArticle) => void;
+  onOpenArticleById?: (articleId: string) => void;
   onHistoryChanged: () => void;
 }) {
   const [loading, setLoading] = useState(true);
-  const [articles, setArticles] = useState<NewsArticle[]>([]);
-  const [metaMap, setMetaMap] = useState<Record<string, string>>({});
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [entries, setEntries] = useState<ActivityEntry[]>([]);
 
   const loadHistory = useCallback(async () => {
     setLoading(true);
-    const [ids, meta] = await Promise.all([
-      StorageService.getReadArticleIds(),
-      StorageService.getReadHistoryMeta(),
-    ]);
-    const resolved = await AccountService.resolveArticlesByIds(ids);
-    setArticles(resolved);
-    setMetaMap(meta);
-    setLoading(false);
-  }, []);
+    setErrorMsg(null);
+    try {
+      const items = await UserFeaturesService.getViewedHistory();
+      const ids = items.map((i) => String(i.news_id));
+      const resolved = ids.length > 0 ? await AccountService.resolveArticlesByIds(ids) : [];
+      const articleMap = new Map(resolved.map((art) => [String(art.id), art]));
+
+      setEntries(
+        items.map((item) => ({
+          newsId: String(item.news_id),
+          timestamp: item.viewed_at,
+          fallbackTitle: item.title,
+          fallbackImageUrl: item.image_url,
+          article: articleMap.get(String(item.news_id)),
+        }))
+      );
+      onHistoryChanged();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof AuthApiError
+          ? err.message
+          : isTelugu
+          ? 'చదివిన వార్తలను లోడ్ చేయలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.'
+          : 'Could not load viewed history. Check your connection and try again.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [isTelugu, onHistoryChanged]);
 
   useEffect(() => {
-    loadHistory();
+    void Promise.resolve().then(() => loadHistory());
   }, [loadHistory]);
-
-  const handleClear = () => {
-    Alert.alert(
-      isTelugu ? 'చరిత్రను క్లియర్ చేయండి' : 'Clear Reading History',
-      isTelugu
-        ? 'మీరు చదివిన వార్తల జాబితాను పూర్తిగా తొలగించాలా?'
-        : 'Clear all recently read stories from this device?',
-      [
-        { text: isTelugu ? 'రద్దు' : 'Cancel', style: 'cancel' },
-        {
-          text: isTelugu ? 'క్లియర్' : 'Clear',
-          style: 'destructive',
-          onPress: async () => {
-            await StorageService.clearReadHistory();
-            setArticles([]);
-            setMetaMap({});
-            onHistoryChanged();
-            setFeedbackMsg(
-              isTelugu ? 'చదివిన వార్తల చరిత్ర క్లియర్ చేయబడింది.' : 'Reading history cleared.'
-            );
-          },
-        },
-      ]
-    );
-  };
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
       <AccountSubHeader
-        title={isTelugu ? 'చదివిన వార్తలు' : 'Reading History'}
+        title={isTelugu ? 'చదివిన వార్తలు' : 'Viewed History'}
         onBack={onBack}
         palette={palette}
         rightElement={
-          articles.length > 0 ? (
-            <TouchableOpacity onPress={handleClear}>
-              <Text style={{ color: palette.accent, fontSize: 13, fontWeight: '700' }}>
-                {isTelugu ? 'క్లియర్' : 'Clear'}
-              </Text>
-            </TouchableOpacity>
-          ) : null
+          <TouchableOpacity onPress={loadHistory} disabled={loading}>
+            <Text style={{ color: palette.accent, fontSize: 13, fontWeight: '700' }}>
+              {isTelugu ? 'రిఫ్రెష్' : 'Refresh'}
+            </Text>
+          </TouchableOpacity>
         }
       />
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {feedbackMsg ? <AccountBanner type="success" message={feedbackMsg} palette={palette} /> : null}
+        {errorMsg ? (
+          <View style={styles.errorStateWrap}>
+            <AccountBanner type="error" message={errorMsg} palette={palette} />
+            <TouchableOpacity style={styles.retryBtn} onPress={loadHistory}>
+              <Text style={styles.retryBtnText}>{isTelugu ? 'మళ్లీ ప్రయత్నించండి' : 'Retry'}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
         {loading ? (
           <ActivityIndicator size="large" color={palette.accent} style={{ marginTop: 40 }} />
-        ) : articles.length === 0 ? (
+        ) : entries.length === 0 ? (
           <AccountEmptyState
             icon="time-outline"
-            title={isTelugu ? 'ఇంకా ఏ వార్త చదవలేదు' : 'No Reading History Yet'}
+            title={isTelugu ? 'ఇంకా ఏ వార్త చదవలేదు' : 'No Viewed History Yet'}
             subtitle={
               isTelugu
                 ? 'మీరు చదివిన వార్తలు ఇక్కడ తేదీతో కనిపిస్తాయి.'
-                : 'Stories you read in the feed will show up here so you can reopen them anytime.'
+                : 'Stories you read while signed in will show up here so you can reopen them anytime.'
             }
             palette={palette}
           />
         ) : (
-          articles.map((art) => {
-            const readIso = metaMap[art.id] || art.publishedAt;
-            const dateLabel = readIso ? new Date(readIso).toLocaleDateString() : art.timeAgo;
-            const title = !isTelugu && art.title_en ? art.title_en : art.title;
+          entries.map((entry, idx) => {
+            const art = entry.article;
+            const dateLabel = entry.timestamp
+              ? new Date(entry.timestamp).toLocaleString()
+              : art?.timeAgo || '';
+            const title = art
+              ? !isTelugu && art.title_en
+                ? art.title_en
+                : art.title
+              : entry.fallbackTitle ||
+                (isTelugu ? `వార్త #${entry.newsId}` : `News Story #${entry.newsId}`);
+            const imageUri = art?.imageUrl || entry.fallbackImageUrl;
+
             return (
               <TouchableOpacity
-                key={art.id}
+                key={`${entry.newsId}-${idx}`}
                 style={[
                   styles.articleRowCard,
                   { backgroundColor: palette.surface, borderColor: palette.border },
                 ]}
-                onPress={() => onOpenArticle(art)}
+                onPress={() => {
+                  if (art) {
+                    onOpenArticle(art);
+                  } else {
+                    onOpenArticleById?.(entry.newsId);
+                  }
+                }}
                 activeOpacity={0.75}>
-                <Image source={{ uri: art.imageUrl }} style={styles.thumbImg} resizeMode="cover" />
+                {imageUri ? (
+                  <Image source={{ uri: imageUri }} style={styles.thumbImg} resizeMode="cover" />
+                ) : (
+                  <View style={[styles.thumbImg, styles.thumbPlaceholder, { backgroundColor: palette.surfaceElevated }]}>
+                    <Ionicons name="newspaper-outline" size={24} color={palette.textMuted} />
+                  </View>
+                )}
                 <View style={styles.articleRowMeta}>
                   <Text style={[styles.articleRowTitle, { color: palette.textPrimary }]} numberOfLines={2}>
                     {title}
                   </Text>
                   <Text style={[styles.articleRowDate, { color: palette.textMuted }]}>
-                    {art.category} • {dateLabel}
+                    {art?.category ? `${art.category} • ` : `ID: ${entry.newsId} • `}
+                    {dateLabel}
                   </Text>
                 </View>
               </TouchableOpacity>
@@ -365,57 +430,117 @@ export function ReadingHistoryScreen({
 }
 
 /* ============================================================================
- * 3. BOOKMARKS SCREEN
+ * 3. SAVED NEWS / BOOKMARKS SCREEN
  * ========================================================================== */
 export function BookmarksScreen({
   palette,
   isTelugu,
   onBack,
   onOpenArticle,
+  onOpenArticleById,
   onBookmarksChanged,
 }: {
   palette: AccountThemePalette;
   isTelugu: boolean;
   onBack: () => void;
   onOpenArticle: (article: NewsArticle) => void;
+  onOpenArticleById?: (articleId: string) => void;
   onBookmarksChanged: () => void;
 }) {
+  const { refreshSavedNewsIds } = useAuth();
   const [loading, setLoading] = useState(true);
-  const [articles, setArticles] = useState<NewsArticle[]>([]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [entries, setEntries] = useState<ActivityEntry[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const ids = await StorageService.getBookmarks();
-    const resolved = await AccountService.resolveArticlesByIds(ids);
-    setArticles(resolved);
-    setLoading(false);
-  }, []);
+    setErrorMsg(null);
+    try {
+      const items = await UserFeaturesService.getSavedNews();
+      const ids = items.map((i) => String(i.news_id));
+      const resolved = ids.length > 0 ? await AccountService.resolveArticlesByIds(ids) : [];
+      const articleMap = new Map(resolved.map((art) => [String(art.id), art]));
+
+      setEntries(
+        items.map((item) => ({
+          newsId: String(item.news_id),
+          timestamp: item.saved_at,
+          fallbackTitle: item.title,
+          fallbackImageUrl: item.image_url,
+          article: articleMap.get(String(item.news_id)),
+        }))
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof AuthApiError
+          ? err.message
+          : isTelugu
+          ? 'సేవ్ చేసిన వార్తలను లోడ్ చేయలేకపోయాము.'
+          : 'Could not load saved news. Check your connection and try again.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [isTelugu]);
 
   useEffect(() => {
-    load();
+    void Promise.resolve().then(() => load());
   }, [load]);
 
-  const handleRemove = async (id: string) => {
-    await StorageService.removeBookmark(id);
-    setArticles((prev) => prev.filter((a) => a.id !== id));
-    onBookmarksChanged();
-    setNotice(isTelugu ? 'సేవ్ చేసిన వాటి నుండి తొలగించబడింది.' : 'Removed from saved.');
+  const handleRemove = async (newsId: string) => {
+    if (removingId) return;
+    setRemovingId(newsId);
+    setErrorMsg(null);
+    try {
+      await UserFeaturesService.unsaveNews(newsId);
+      setEntries((prev) => prev.filter((item) => item.newsId !== newsId));
+      await refreshSavedNewsIds();
+      onBookmarksChanged();
+      setNotice(isTelugu ? 'సేవ్ చేసిన వాటి నుండి తొలగించబడింది.' : 'Removed from saved news.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof AuthApiError
+          ? err.message
+          : isTelugu
+          ? 'తొలగించడంలో లోపం జరిగింది.'
+          : 'Could not remove saved news item. Please try again.'
+      );
+    } finally {
+      setRemovingId(null);
+    }
   };
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
       <AccountSubHeader
-        title={isTelugu ? 'సేవ్ చేసినవి' : 'Saved'}
+        title={isTelugu ? 'సేవ్ చేసిన వార్తలు' : 'Saved News'}
         onBack={onBack}
         palette={palette}
+        rightElement={
+          <TouchableOpacity onPress={load} disabled={loading}>
+            <Text style={{ color: palette.accent, fontSize: 13, fontWeight: '700' }}>
+              {isTelugu ? 'రిఫ్రెష్' : 'Refresh'}
+            </Text>
+          </TouchableOpacity>
+        }
       />
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {notice ? <AccountBanner type="info" message={notice} palette={palette} /> : null}
+        {errorMsg ? (
+          <View style={styles.errorStateWrap}>
+            <AccountBanner type="error" message={errorMsg} palette={palette} />
+            <TouchableOpacity style={styles.retryBtn} onPress={load}>
+              <Text style={styles.retryBtnText}>{isTelugu ? 'మళ్లీ ప్రయత్నించండి' : 'Retry'}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
         {loading ? (
           <ActivityIndicator size="large" color={palette.accent} style={{ marginTop: 40 }} />
-        ) : articles.length === 0 ? (
+        ) : entries.length === 0 ? (
           <AccountEmptyState
             icon="bookmark-outline"
             title={isTelugu ? 'సేవ్ చేసినవి ఏవీ లేవు' : 'Nothing Saved Yet'}
@@ -427,20 +552,43 @@ export function BookmarksScreen({
             palette={palette}
           />
         ) : (
-          articles.map((art) => {
-            const title = !isTelugu && art.title_en ? art.title_en : art.title;
+          entries.map((entry) => {
+            const art = entry.article;
+            const title = art
+              ? !isTelugu && art.title_en
+                ? art.title_en
+                : art.title
+              : entry.fallbackTitle ||
+                (isTelugu ? `వార్త #${entry.newsId}` : `News Story #${entry.newsId}`);
+            const imageUri = art?.imageUrl || entry.fallbackImageUrl;
+            const dateLabel = entry.timestamp
+              ? new Date(entry.timestamp).toLocaleDateString()
+              : art?.timeAgo || '';
+
             return (
               <View
-                key={art.id}
+                key={entry.newsId}
                 style={[
                   styles.articleRowCard,
                   { backgroundColor: palette.surface, borderColor: palette.border },
                 ]}>
                 <TouchableOpacity
                   style={styles.articleTapFlex}
-                  onPress={() => onOpenArticle(art)}
+                  onPress={() => {
+                    if (art) {
+                      onOpenArticle(art);
+                    } else {
+                      onOpenArticleById?.(entry.newsId);
+                    }
+                  }}
                   activeOpacity={0.75}>
-                  <Image source={{ uri: art.imageUrl }} style={styles.thumbImg} resizeMode="cover" />
+                  {imageUri ? (
+                    <Image source={{ uri: imageUri }} style={styles.thumbImg} resizeMode="cover" />
+                  ) : (
+                    <View style={[styles.thumbImg, styles.thumbPlaceholder, { backgroundColor: palette.surfaceElevated }]}>
+                      <Ionicons name="bookmark" size={22} color={palette.accent} />
+                    </View>
+                  )}
                   <View style={styles.articleRowMeta}>
                     <Text
                       style={[styles.articleRowTitle, { color: palette.textPrimary }]}
@@ -448,15 +596,193 @@ export function BookmarksScreen({
                       {title}
                     </Text>
                     <Text style={[styles.articleRowDate, { color: palette.textMuted }]}>
-                      {art.category} • {art.timeAgo}
+                      {art?.category ? `${art.category} • ` : `ID: ${entry.newsId} • `}
+                      {dateLabel}
                     </Text>
                   </View>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.removeBtn}
-                  onPress={() => handleRemove(art.id)}
+                  disabled={removingId === entry.newsId}
+                  onPress={() => handleRemove(entry.newsId)}
                   accessibilityLabel="Remove from saved">
-                  <Ionicons name="trash-outline" size={19} color={palette.danger} />
+                  {removingId === entry.newsId ? (
+                    <ActivityIndicator size="small" color={palette.danger} />
+                  ) : (
+                    <Ionicons name="trash-outline" size={19} color={palette.danger} />
+                  )}
+                </TouchableOpacity>
+              </View>
+            );
+          })
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+/* ============================================================================
+ * 3b. LIKED NEWS SCREEN (Login Section)
+ * ========================================================================== */
+export function LikedNewsScreen({
+  palette,
+  isTelugu,
+  onBack,
+  onOpenArticle,
+  onOpenArticleById,
+  onLikesChanged,
+}: {
+  palette: AccountThemePalette;
+  isTelugu: boolean;
+  onBack: () => void;
+  onOpenArticle: (article: NewsArticle) => void;
+  onOpenArticleById?: (articleId: string) => void;
+  onLikesChanged: () => void;
+}) {
+  const { user, refreshLikedNewsIds, syncUserLike } = useAuth();
+  const [loading, setLoading] = useState(true);
+  const [entries, setEntries] = useState<ActivityEntry[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const ids = await refreshLikedNewsIds();
+      const storedItems = user
+        ? await StorageService.getAccountLikedNews(String(user.id))
+        : [];
+      const storedMap = new Map(storedItems.map((i) => [i.newsId, i]));
+      const resolved = ids.length > 0 ? await AccountService.resolveArticlesByIds(ids) : [];
+      const articleMap = new Map(resolved.map((art) => [String(art.id), art]));
+
+      setEntries(
+        ids.map((id) => {
+          const meta = storedMap.get(id);
+          return {
+            newsId: id,
+            timestamp: meta?.likedAt,
+            fallbackTitle: meta?.title,
+            fallbackImageUrl: meta?.imageUrl,
+            article: articleMap.get(id),
+          };
+        })
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [user, refreshLikedNewsIds]);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => load());
+  }, [load]);
+
+  const handleUnlike = async (entry: ActivityEntry) => {
+    if (removingId) return;
+    setRemovingId(entry.newsId);
+    try {
+      await syncUserLike({ id: entry.newsId }, false);
+      const localIds = await StorageService.getLikedArticleIds();
+      await StorageService.setLikedArticleIds(localIds.filter((id) => id !== entry.newsId));
+      setEntries((prev) => prev.filter((item) => item.newsId !== entry.newsId));
+      onLikesChanged();
+      setNotice(isTelugu ? 'లైక్ చేసిన వాటి నుండి తొలగించబడింది.' : 'Removed from liked news.');
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  return (
+    <View style={[styles.container, { backgroundColor: palette.background }]}>
+      <AccountSubHeader
+        title={isTelugu ? 'లైక్ చేసిన వార్తలు' : 'Liked News'}
+        onBack={onBack}
+        palette={palette}
+        rightElement={
+          <TouchableOpacity onPress={load} disabled={loading}>
+            <Text style={{ color: palette.accent, fontSize: 13, fontWeight: '700' }}>
+              {isTelugu ? 'రిఫ్రెష్' : 'Refresh'}
+            </Text>
+          </TouchableOpacity>
+        }
+      />
+
+      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {notice ? <AccountBanner type="info" message={notice} palette={palette} /> : null}
+
+        {loading ? (
+          <ActivityIndicator size="large" color={palette.accent} style={{ marginTop: 40 }} />
+        ) : entries.length === 0 ? (
+          <AccountEmptyState
+            icon="thumbs-up-outline"
+            title={isTelugu ? 'లైక్ చేసిన వార్తలు లేవు' : 'No Liked News Yet'}
+            subtitle={
+              isTelugu
+                ? 'మీరు లైక్ చేసిన వార్తలు మీ ఖాతాలో ఇక్కడ సేవ్ చేయబడతాయి.'
+                : 'News stories you like while signed in will be stored here.'
+            }
+            palette={palette}
+          />
+        ) : (
+          entries.map((entry) => {
+            const art = entry.article;
+            const title = art
+              ? !isTelugu && art.title_en
+                ? art.title_en
+                : art.title
+              : entry.fallbackTitle ||
+                (isTelugu ? `వార్త #${entry.newsId}` : `News Story #${entry.newsId}`);
+            const imageUri = art?.imageUrl || entry.fallbackImageUrl;
+            const dateLabel = entry.timestamp
+              ? new Date(entry.timestamp).toLocaleDateString()
+              : art?.timeAgo || '';
+
+            return (
+              <View
+                key={entry.newsId}
+                style={[
+                  styles.articleRowCard,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}>
+                <TouchableOpacity
+                  style={styles.articleTapFlex}
+                  onPress={() => {
+                    if (art) {
+                      onOpenArticle(art);
+                    } else {
+                      onOpenArticleById?.(entry.newsId);
+                    }
+                  }}
+                  activeOpacity={0.75}>
+                  {imageUri ? (
+                    <Image source={{ uri: imageUri }} style={styles.thumbImg} resizeMode="cover" />
+                  ) : (
+                    <View style={[styles.thumbImg, styles.thumbPlaceholder, { backgroundColor: palette.surfaceElevated }]}>
+                      <Ionicons name="thumbs-up" size={22} color="#22C55E" />
+                    </View>
+                  )}
+                  <View style={styles.articleRowMeta}>
+                    <Text
+                      style={[styles.articleRowTitle, { color: palette.textPrimary }]}
+                      numberOfLines={2}>
+                      {title}
+                    </Text>
+                    <Text style={[styles.articleRowDate, { color: palette.textMuted }]}>
+                      {art?.category ? `${art.category} • ` : `ID: ${entry.newsId} • `}
+                      {dateLabel}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.removeBtn}
+                  disabled={removingId === entry.newsId}
+                  onPress={() => void handleUnlike(entry)}
+                  accessibilityLabel="Remove from liked">
+                  {removingId === entry.newsId ? (
+                    <ActivityIndicator size="small" color={palette.danger} />
+                  ) : (
+                    <Ionicons name="trash-outline" size={19} color={palette.danger} />
+                  )}
                 </TouchableOpacity>
               </View>
             );
@@ -633,13 +959,52 @@ export function MyCommentsScreen({
   onOpenArticleById: (articleId: string) => void;
 }) {
   const [loading, setLoading] = useState(true);
-  const [comments, setComments] = useState<UserCommentHistoryItem[]>([]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [comments, setComments] = useState<HydratedCommentRow[]>([]);
+
+  const loadComments = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const items = await UserFeaturesService.getMyComments();
+      const ids = Array.from(new Set(items.map((i) => String(i.news_id))));
+      const resolved = ids.length > 0 ? await AccountService.resolveArticlesByIds(ids) : [];
+      const articleMap = new Map(resolved.map((art) => [String(art.id), art]));
+
+      setComments(
+        items.map((c) => {
+          const art = articleMap.get(String(c.news_id));
+          const title = art
+            ? !isTelugu && art.title_en
+              ? art.title_en
+              : art.title
+            : c.news?.title ||
+              (isTelugu ? `వార్త #${c.news_id}` : `News Story #${c.news_id}`);
+          return {
+            id: String(c.id),
+            articleId: String(c.news_id),
+            articleTitle: title,
+            text: c.comment_text,
+            createdAt: c.created_at,
+          };
+        })
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof AuthApiError
+          ? err.message
+          : isTelugu
+          ? 'మీ వ్యాఖ్యలను లోడ్ చేయలేకపోయాము.'
+          : 'Could not load your comments. Check your connection and try again.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [isTelugu]);
 
   useEffect(() => {
-    StorageService.getUserCommentsHistory()
-      .then(setComments)
-      .finally(() => setLoading(false));
-  }, []);
+    void Promise.resolve().then(() => loadComments());
+  }, [loadComments]);
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
@@ -647,9 +1012,25 @@ export function MyCommentsScreen({
         title={isTelugu ? 'నా వ్యాఖ్యలు' : 'My Comments'}
         onBack={onBack}
         palette={palette}
+        rightElement={
+          <TouchableOpacity onPress={loadComments} disabled={loading}>
+            <Text style={{ color: palette.accent, fontSize: 13, fontWeight: '700' }}>
+              {isTelugu ? 'రిఫ్రెష్' : 'Refresh'}
+            </Text>
+          </TouchableOpacity>
+        }
       />
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {errorMsg ? (
+          <View style={styles.errorStateWrap}>
+            <AccountBanner type="error" message={errorMsg} palette={palette} />
+            <TouchableOpacity style={styles.retryBtn} onPress={loadComments}>
+              <Text style={styles.retryBtnText}>{isTelugu ? 'మళ్లీ ప్రయత్నించండి' : 'Retry'}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
         {loading ? (
           <ActivityIndicator size="large" color={palette.accent} style={{ marginTop: 40 }} />
         ) : comments.length === 0 ? (
@@ -676,12 +1057,6 @@ export function MyCommentsScreen({
                 {c.articleTitle}
               </Text>
               <Text style={[styles.commentText, { color: palette.textPrimary }]}>{c.text}</Text>
-              {c.replyText ? (
-                <Text style={[styles.replyText, { color: palette.textSecondary }]}>
-                  {isTelugu ? 'సమాధానం: ' : 'Reply: '}
-                  {c.replyText}
-                </Text>
-              ) : null}
               <Text style={[styles.commentDate, { color: palette.textMuted }]}>
                 {new Date(c.createdAt).toLocaleString()}
               </Text>
@@ -761,4 +1136,24 @@ const styles = StyleSheet.create({
   commentText: { fontSize: 14, lineHeight: 20 },
   replyText: { fontSize: 12.5, fontStyle: 'italic' },
   commentDate: { fontSize: 11 },
+  thumbPlaceholder: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorStateWrap: {
+    marginBottom: 12,
+    gap: 8,
+  },
+  retryBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  retryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
 });

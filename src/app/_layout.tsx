@@ -1,5 +1,6 @@
 import { DarkTheme, DefaultTheme, ThemeProvider, Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
+import * as SystemUI from 'expo-system-ui';
 import React, { useEffect, useState } from 'react';
 import { View, StyleSheet, Platform } from 'react-native';
 import { useFonts } from 'expo-font';
@@ -7,11 +8,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { LanguageProvider } from '@/context/LanguageContext';
 import { PreferencesProvider, usePreferences } from '@/context/PreferencesContext';
+import { AuthProvider } from '@/context/AuthContext';
 import { LaunchSplashOverlay } from '@/components/LaunchSplashOverlay';
 import { AppUpdateBanner } from '@/components/AppUpdateBanner';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 if (Platform.OS !== 'web') {
+  SystemUI.setBackgroundColorAsync('#000000').catch(() => {});
   try {
     SplashScreen.setOptions({ duration: 0, fade: false });
   } catch {
@@ -40,6 +43,7 @@ function RootShell({
           {assetsReady ? (
             <Stack screenOptions={{ headerShown: false }}>
               <Stack.Screen name="index" options={{ headerShown: false }} />
+              <Stack.Screen name="news/[id]" options={{ headerShown: false }} />
             </Stack>
           ) : (
             <View style={{ flex: 1, backgroundColor: '#0E3C8C' }} />
@@ -111,10 +115,12 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <LanguageProvider>
         <PreferencesProvider>
-          <RootShell
-            assetsReady={assetsReady}
-            onSplashImageReady={() => setSplashImageReady(true)}
-          />
+          <AuthProvider>
+            <RootShell
+              assetsReady={assetsReady}
+              onSplashImageReady={() => setSplashImageReady(true)}
+            />
+          </AuthProvider>
         </PreferencesProvider>
       </LanguageProvider>
     </SafeAreaProvider>
@@ -130,7 +136,6 @@ const styles = StyleSheet.create({
           alignItems: 'center',
           justifyContent: 'center',
           width: '100%',
-          height: '100vh',
           // @ts-ignore
           height: '100dvh',
           overflow: 'hidden',
@@ -151,7 +156,6 @@ const styles = StyleSheet.create({
           shadowRadius: 20,
           elevation: 10,
           overflow: 'hidden',
-          height: '100vh',
           // @ts-ignore
           height: '100dvh',
           overscrollBehavior: 'contain',

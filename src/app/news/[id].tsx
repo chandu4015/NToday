@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Platform,
+  Linking,
   useWindowDimensions,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -13,7 +14,8 @@ import Head from 'expo-router/head';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArticlesService } from '@/services/articlesService';
-import { useBookmarks } from '@/hooks/useBookmarks';
+import { UserFeaturesService } from '@/services/userFeaturesService';
+import { useAuth } from '@/context/AuthContext';
 import { useLikes } from '@/hooks/useLikes';
 import { NewsArticle, NewsComment } from '@/types/news';
 import { NewsCard } from '@/components/NewsCard';
@@ -29,22 +31,89 @@ export default function ArticleDetailScreen() {
   const [article, setArticle] = useState<NewsArticle | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const { isTelugu, toggleLanguage } = useLanguage();
+  const { user } = useAuth();
 
-  const { toggleBookmark } = useBookmarks();
   const { toggleLike } = useLikes();
 
   useEffect(() => {
     if (!id) return;
-    setLoading(true);
+    let cancelled = false;
 
-    ArticlesService.fetchArticleById(id)
-      .then((data) => {
-        setArticle(data);
-      })
-      .finally(() => {
-        setLoading(false);
-      });
+    void Promise.resolve().then(async () => {
+      if (cancelled) return;
+      setLoading(true);
+      try {
+        const data = await ArticlesService.fetchArticleById(id);
+        if (!cancelled) {
+          setArticle(data);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
+
+  useEffect(() => {
+    if (user && id) {
+      UserFeaturesService.recordView(id).catch(() => {});
+    }
+  }, [user, id]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !id) return;
+    const encodedId = encodeURIComponent(id);
+    const playStoreFallback = encodeURIComponent(APP_CONFIG.playStoreUrl);
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+
+    if (/Android/i.test(ua)) {
+      const intentUrl = `intent://news/${encodedId}#Intent;scheme=${APP_CONFIG.deepLinkScheme};package=${APP_CONFIG.androidPackage};S.browser_fallback_url=${playStoreFallback};end`;
+      if (typeof window !== 'undefined') {
+        window.location.href = intentUrl;
+      }
+      return;
+    }
+
+    if (/iPhone|iPad|iPod/i.test(ua)) {
+      const customUrl = `${APP_CONFIG.deepLinkScheme}://news/${encodedId}`;
+      const storeUrl = APP_CONFIG.appStoreUrl || APP_CONFIG.playStoreUrl;
+      if (typeof window !== 'undefined') {
+        window.location.href = customUrl;
+        const timer = setTimeout(() => {
+          window.location.href = storeUrl;
+        }, 1200);
+        return () => clearTimeout(timer);
+      }
+      return;
+    }
+
+    if (typeof window !== 'undefined') {
+      window.location.href = APP_CONFIG.playStoreUrl;
+    }
+  }, [id]);
+
+  const handleOpenAppOrStore = () => {
+    const storeUrl = APP_CONFIG.playStoreUrl;
+    if (!id || Platform.OS !== 'web') {
+      Linking.openURL(storeUrl).catch(() => {});
+      return;
+    }
+    const encodedId = encodeURIComponent(id);
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    if (/Android/i.test(ua)) {
+      const intentUrl = `intent://news/${encodedId}#Intent;scheme=${APP_CONFIG.deepLinkScheme};package=${APP_CONFIG.androidPackage};S.browser_fallback_url=${encodeURIComponent(storeUrl)};end`;
+      Linking.openURL(intentUrl).catch(() => {
+        Linking.openURL(storeUrl).catch(() => {});
+      });
+      return;
+    }
+    Linking.openURL(APP_CONFIG.appStoreUrl || storeUrl).catch(() => {});
+  };
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -58,9 +127,8 @@ export default function ArticleDetailScreen() {
     toggleLanguage();
   };
 
-  const handleBookmarkToggle = async (articleId: string, isBookmarked: boolean) => {
-    await toggleBookmark(articleId);
-    setArticle((prev) => (prev ? { ...prev, isBookmarked } : null));
+  const handleBookmarkToggle = (articleId: string, isBookmarked: boolean) => {
+    setArticle((prev) => (prev && prev.id === articleId ? { ...prev, isBookmarked } : prev));
   };
 
   const handleAddComment = (articleId: string, comment: NewsComment) => {
@@ -131,17 +199,37 @@ export default function ArticleDetailScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* Body Content */}
-      {loading ? (
+      {/* Web visitors go directly to the app or Google Play Store (not the web reader) */}
+      {Platform.OS === 'web' ? (
+        <View style={styles.notFoundContainer}>
+          <Ionicons name="phone-portrait-outline" size={56} color="#3B82F6" />
+          <Text style={styles.notFoundTitle}>
+            {isTelugu ? 'NTODAY NEWS యాప్‌లో తెరవండి' : 'Open in NTODAY NEWS App'}
+          </Text>
+          <Text style={styles.notFoundSubtitle}>
+            {isTelugu
+              ? 'యాప్ ఇన్‌స్టాల్ కాకపోతే Google Play Store లో డౌన్‌లోడ్ చేసుకోండి.'
+              : 'Opening the app directly. If it is not installed, download it from Google Play Store.'}
+          </Text>
+          <TouchableOpacity
+            style={styles.homeBtn}
+            onPress={handleOpenAppOrStore}
+            activeOpacity={0.85}>
+            <Text style={styles.homeBtnText}>
+              {isTelugu ? 'యాప్ / Play Store తెరవండి' : 'Open App / Google Play Store'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : loading ? (
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#E50914" />
+          <ActivityIndicator size="large" color="#3B82F6" />
           <Text style={styles.loadingText}>
             {isTelugu ? 'వార్త లోడ్ అవుతోంది...' : 'Loading story...'}
           </Text>
         </View>
       ) : !article ? (
         <View style={styles.notFoundContainer}>
-          <Ionicons name="alert-circle-outline" size={56} color="#E50914" />
+          <Ionicons name="alert-circle-outline" size={56} color="#3B82F6" />
           <Text style={styles.notFoundTitle}>
             {isTelugu ? 'వార్త కనుగొనబడలేదు' : 'Story Not Found'}
           </Text>
@@ -224,9 +312,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 14,
-    backgroundColor: '#27272a',
+    backgroundColor: '#E50914',
     borderWidth: 1,
-    borderColor: '#3f3f46',
+    borderColor: '#F87171',
   },
   langToggleText: {
     color: '#FFFFFF',
@@ -264,7 +352,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   homeBtn: {
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     paddingHorizontal: 20,
     paddingVertical: 10,
     borderRadius: 20,
@@ -278,5 +366,38 @@ const styles = StyleSheet.create({
   cardWrapper: {
     flex: 1,
     overflow: 'hidden',
+  },
+  openAppBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: '#18181B',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#27272A',
+    gap: 10,
+  },
+  openAppTextWrap: {
+    flex: 1,
+  },
+  openAppTitle: {
+    color: '#F4F4F5',
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  openAppBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  openAppBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

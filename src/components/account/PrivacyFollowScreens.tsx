@@ -214,8 +214,8 @@ export function PrivacySafetyScreen({
             </Text>
             <Text style={[styles.modalBody, { color: palette.textSecondary }]}>
               {isTelugu
-                ? 'ఈ చర్య మీ ప్రొఫైల్, సేవ్ చేసిన వార్తలు, చదివిన చరిత్ర, సేవ్ చేసిన షార్ట్స్ మరియు ఫీడ్‌బ్యాక్ చరిత్రను ఈ పరికరం నుండి తొలగిస్తుంది.'
-                : 'This will permanently erase your profile, saved stories, reading history, saved shorts, comments history, and preferences from this device.'}
+                ? 'ఈ చర్య మీ ప్రొఫైల్, సేవ్ చేసిన వార్తలు, చదివిన చరిత్ర మరియు ఫీడ్‌బ్యాక్ చరిత్రను ఈ పరికరం నుండి తొలగిస్తుంది.'
+                : 'This will permanently erase your profile, saved stories, reading history, comments history, and preferences from this device.'}
             </Text>
             <View style={styles.modalActions}>
               <TouchableOpacity
@@ -279,7 +279,7 @@ const SOCIAL_CHANNELS: {
   {
     id: 'youtube',
     label: 'YouTube',
-    subEn: 'Watch @ntodaynews video bulletins & shorts',
+    subEn: 'Watch @ntodaynews live bulletins & news updates',
     subTe: 'వీడియో వార్తలు మరియు లైవ్ అప్‌డేట్స్ చూడండి',
     url: APP_CONFIG.officialLinks.youtube,
     icon: 'logo-youtube',

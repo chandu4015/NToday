@@ -83,7 +83,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     backgroundColor: '#0A1E46',
     borderWidth: 1,
-    borderColor: '#E50914',
+    borderColor: '#3B82F6',
     borderRadius: 14,
     paddingHorizontal: 14,
     paddingVertical: 11,
@@ -118,7 +118,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   updateBtn: {
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     paddingHorizontal: 13,
     paddingVertical: 7,
     borderRadius: 999,

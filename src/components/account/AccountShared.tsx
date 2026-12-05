@@ -64,6 +64,7 @@ export function AccountSectionLabel({ label, palette, style }: AccountSectionLab
 
 interface AccountMenuRowProps {
   icon: keyof typeof Ionicons.glyphMap;
+  iconColor?: string;
   label: string;
   subtitle?: string;
   badgeText?: string;
@@ -77,6 +78,7 @@ interface AccountMenuRowProps {
 
 export function AccountMenuRow({
   icon,
+  iconColor: customIconColor,
   label,
   subtitle,
   badgeText,
@@ -87,7 +89,7 @@ export function AccountMenuRow({
   palette,
   showChevron = true,
 }: AccountMenuRowProps) {
-  const iconColor = danger ? palette.danger : palette.textMuted;
+  const iconColor = danger ? palette.danger : customIconColor || palette.textMuted;
   const labelColor = danger ? palette.danger : palette.textPrimary;
 
   return (

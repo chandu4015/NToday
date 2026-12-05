@@ -14,24 +14,28 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ReelsFeed, ReelsFeedRef } from '@/components/ReelsFeed';
 import { NewsArticle, NewsComment } from '@/types/news';
 import { useArticles } from '@/hooks/useArticles';
-import { useBookmarks } from '@/hooks/useBookmarks';
 import { useLikes } from '@/hooks/useLikes';
 import { useLanguage } from '@/context/LanguageContext';
+import { useAuth } from '@/context/AuthContext';
 
 export default function BookmarksTabScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { isTelugu, t } = useLanguage();
+  const { isTelugu } = useLanguage();
+  const { user, savedNewsIds } = useAuth();
   const [containerHeight, setContainerHeight] = useState<number>(0);
   const reelsFeedRef = useRef<ReelsFeedRef>(null);
 
   const { articles, loading, setArticles } = useArticles();
-  const { bookmarkedIds, toggleBookmark } = useBookmarks();
   const { toggleLike } = useLikes();
 
   const bookmarkedArticles = useMemo(() => {
-    return articles.filter((a) => a.isBookmarked || bookmarkedIds.includes(a.id));
-  }, [articles, bookmarkedIds]);
+    const savedSet = user ? new Set(savedNewsIds) : null;
+    if (!savedSet) return [];
+    return articles
+      .filter((a) => savedSet.has(a.id))
+      .map((a) => ({ ...a, isBookmarked: true }));
+  }, [articles, user, savedNewsIds]);
 
   const handleLayout = (e: LayoutChangeEvent) => {
     const { height } = e.nativeEvent.layout;
@@ -41,7 +45,6 @@ export default function BookmarksTabScreen() {
   };
 
   const handleBookmarkToggle = async (id: string, isBookmarked: boolean) => {
-    await toggleBookmark(id);
     setArticles((prev) =>
       prev.map((a) => (a.id === id ? { ...a, isBookmarked } : a))
     );
@@ -66,7 +69,7 @@ export default function BookmarksTabScreen() {
       {/* Header */}
       <View style={[styles.header, { paddingTop: Math.max(insets.top, 8) }]}>
         <View style={styles.headerLeft}>
-          <Ionicons name="bookmark" size={22} color="#E50914" />
+          <Ionicons name="bookmark" size={22} color="#3B82F6" />
           <Text style={styles.headerTitle}>
             {isTelugu ? 'సేవ్ చేసినవి' : 'Saved'}
           </Text>
@@ -82,7 +85,7 @@ export default function BookmarksTabScreen() {
           <View style={{ flex: 1, backgroundColor: '#121214' }} />
         ) : loading && articles.length === 0 ? (
           <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color="#E50914" />
+            <ActivityIndicator size="large" color="#3B82F6" />
           </View>
         ) : bookmarkedArticles.length === 0 ? (
           <View style={styles.centerBox}>
@@ -173,7 +176,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   browseBtn: {
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     paddingHorizontal: 20,
     paddingVertical: 10,
     borderRadius: 20,

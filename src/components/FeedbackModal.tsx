@@ -248,8 +248,8 @@ const styles = StyleSheet.create({
     borderColor: '#3f3f46',
   },
   chipActive: {
-    backgroundColor: '#E50914',
-    borderColor: '#E50914',
+    backgroundColor: '#2563EB',
+    borderColor: '#2563EB',
   },
   chipText: {
     color: '#A1A1AA',
@@ -300,13 +300,13 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   sendButton: {
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 14,
     borderRadius: 24,
-    shadowColor: '#E50914',
+    shadowColor: '#2563EB',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
     shadowRadius: 8,

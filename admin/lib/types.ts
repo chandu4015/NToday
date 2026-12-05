@@ -51,6 +51,7 @@ export interface Comment {
 export interface Editor {
   id: string;
   email: string;
+  name?: string;
   role: 'admin' | 'editor';
   channel_id: string;
   is_active: boolean;

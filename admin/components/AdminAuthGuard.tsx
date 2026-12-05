@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { supabase, isConfigured } from '@/lib/supabase';
+import { ApiClientError, apiFetch, notifyAuthChanged } from '@/lib/apiClient';
 import { Editor } from '@/lib/types';
 
 interface AdminAuthGuardProps {
@@ -16,68 +16,35 @@ export default function AdminAuthGuard({ children }: AdminAuthGuardProps) {
   const [unauthorizedError, setUnauthorizedError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Login page does not require auth guard
     if (pathname === '/login') {
       setChecking(false);
+      setUnauthorizedError(null);
       return;
     }
 
-    const client = supabase;
-    if (!isConfigured || !client) {
-      setChecking(false);
-      setUnauthorizedError(
-        'Supabase configuration is missing. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in admin/.env.local to access the editorial portal.'
-      );
-      return;
-    }
+    let cancelled = false;
+    setChecking(true);
+    setUnauthorizedError(null);
 
-    const checkAuth = async () => {
-      try {
-        const {
-          data: { session },
-          error: sessionError,
-        } = await client.auth.getSession();
-
-        if (sessionError || !session?.user) {
-          router.replace('/login');
+    apiFetch<{ editor: Editor }>('/api/auth/me')
+      .then(() => {
+        if (!cancelled) {
+          setChecking(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof ApiClientError && err.status === 503) {
+          setUnauthorizedError(err.message);
+          setChecking(false);
           return;
         }
-
-        // Verify active editor status in the editors table
-        const { data: editorData, error: editorError } = await client
-          .from('editors')
-          .select('*')
-          .eq('id', session.user.id)
-          .eq('is_active', true)
-          .single();
-
-        if (editorError || !editorData) {
-          setUnauthorizedError(
-            `Access Denied: Account (${session.user.email}) is authenticated, but is not listed as an active editor in the 'editors' table. Only registered editors can access editorial tools.`
-          );
-        }
-      } catch {
         router.replace('/login');
-      } finally {
         setChecking(false);
-      }
-    };
-
-    checkAuth();
-
-    // Subscribe to auth state changes (e.g. sign out in another tab)
-    const {
-      data: { subscription },
-    } = client.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT' || !session) {
-        if (pathname !== '/login') {
-          router.replace('/login');
-        }
-      }
-    });
+      });
 
     return () => {
-      subscription.unsubscribe();
+      cancelled = true;
     };
   }, [pathname, router]);
 
@@ -139,19 +106,20 @@ export default function AdminAuthGuard({ children }: AdminAuthGuardProps) {
           🛡️
         </div>
         <h2 style={{ fontSize: 20, fontWeight: 800, color: '#ffffff', marginBottom: 8 }}>
-          Editorial Access Restricted
+          MySQL Connection / Editorial Setup Required
         </h2>
         <p style={{ fontSize: 14, color: '#a1a1aa', lineHeight: 1.6, marginBottom: 24 }}>
           {unauthorizedError}
         </p>
         <button
           onClick={async () => {
-            if (supabase) await supabase.auth.signOut();
+            await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+            notifyAuthChanged();
             router.push('/login');
           }}
           className="btn-primary"
           style={{ padding: '8px 24px', fontSize: 13 }}>
-          Sign Out & Return to Login
+          Return to Login
         </button>
       </div>
     );

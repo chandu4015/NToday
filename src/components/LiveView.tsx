@@ -74,7 +74,7 @@ export function LiveView({ isTelugu: propIsTelugu }: LiveViewProps) {
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.scrollContent}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#E50914" />}>
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3B82F6" />}>
       {/* Live Badge Banner */}
       <View style={styles.liveBanner}>
         <View style={styles.pulseDot} />
@@ -96,7 +96,7 @@ export function LiveView({ isTelugu: propIsTelugu }: LiveViewProps) {
             {isTelugu ? 'తెలుగు తాజా వార్తలు ప్రత్యక్ష ప్రసారం చూడండి' : 'Watch nonstop live Telugu news stream'}
           </Text>
         </View>
-        <Ionicons name="play-circle" size={26} color="#E50914" />
+        <Ionicons name="play-circle" size={26} color="#3B82F6" />
       </TouchableOpacity>
 
       <TouchableOpacity
@@ -110,14 +110,14 @@ export function LiveView({ isTelugu: propIsTelugu }: LiveViewProps) {
           <Text style={styles.radioTitle}>{t.liveRadioTitle}</Text>
           <Text style={styles.radioSubtitle}>{t.liveRadioSubtitle}</Text>
         </View>
-        <Ionicons name="volume-high" size={22} color="#E50914" />
+        <Ionicons name="volume-high" size={22} color="#3B82F6" />
       </TouchableOpacity>
 
       <Text style={styles.sectionTitle}>{t.liveBreakingUpdates}</Text>
 
       {loading && !refreshing ? (
         <View style={styles.loaderBox}>
-          <ActivityIndicator size="small" color="#E50914" />
+          <ActivityIndicator size="small" color="#3B82F6" />
         </View>
       ) : (
         updates.map((article, idx) => {
@@ -198,7 +198,7 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
   },

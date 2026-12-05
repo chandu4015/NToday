@@ -38,7 +38,7 @@ export default function TabLayout() {
             <Ionicons
               name={focused ? 'newspaper' : 'newspaper-outline'}
               size={22}
-              color={focused ? '#E50914' : (color as string)}
+              color={focused ? (isLight ? '#2563EB' : '#3B82F6') : (color as string)}
             />
           ),
         }}
@@ -68,7 +68,7 @@ export default function TabLayout() {
             <Ionicons
               name={focused ? 'play-circle' : 'play-circle-outline'}
               size={24}
-              color={focused ? '#E50914' : (color as string)}
+              color={focused ? (isLight ? '#2563EB' : '#3B82F6') : (color as string)}
             />
           ),
         }}

@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
-import { supabase, isConfigured } from '@/lib/supabase';
+import { apiFetch, AUTH_CHANGE_EVENT, notifyAuthChanged } from '@/lib/apiClient';
+import { Editor } from '@/lib/types';
 
 export default function AdminHeader() {
   const router = useRouter();
@@ -11,49 +12,41 @@ export default function AdminHeader() {
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [editorRole, setEditorRole] = useState<string | null>(null);
 
-  useEffect(() => {
-    const client = supabase;
-    if (!isConfigured || !client || pathname === '/login') {
+  const loadSession = useCallback(async () => {
+    if (pathname === '/login') {
       setUserEmail(null);
       setEditorRole(null);
       return;
     }
 
-    client.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user) {
-        setUserEmail(session.user.email || null);
-        client
-          .from('editors')
-          .select('role')
-          .eq('id', session.user.id)
-          .single()
-          .then(({ data }) => {
-            if (data?.role) setEditorRole(data.role);
-          });
-      } else {
-        setUserEmail(null);
-        setEditorRole(null);
-      }
-    });
-
-    const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) {
-        setUserEmail(session.user.email || null);
-      } else {
-        setUserEmail(null);
-        setEditorRole(null);
-      }
-    });
-
-    return () => {
-      subscription.unsubscribe();
-    };
+    try {
+      const res = await apiFetch<{ editor: Editor }>('/api/auth/me');
+      setUserEmail(res.editor.email || null);
+      setEditorRole(res.editor.role || null);
+    } catch {
+      setUserEmail(null);
+      setEditorRole(null);
+    }
   }, [pathname]);
 
+  useEffect(() => {
+    void loadSession();
+    const handler = () => {
+      void loadSession();
+    };
+    window.addEventListener(AUTH_CHANGE_EVENT, handler);
+    return () => {
+      window.removeEventListener(AUTH_CHANGE_EVENT, handler);
+    };
+  }, [loadSession]);
+
   const handleLogout = async () => {
-    if (supabase) {
-      await supabase.auth.signOut();
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Proceed to login even if cookie clear failed
     }
+    notifyAuthChanged();
     router.push('/login');
   };
 

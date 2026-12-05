@@ -189,7 +189,7 @@ const styles = StyleSheet.create({
   },
   progressFill: {
     height: '100%',
-    backgroundColor: '#E50914',
+    backgroundColor: '#3B82F6',
   },
   mainRow: {
     flexDirection: 'row',
@@ -200,12 +200,12 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
   },
   playPauseBtnActive: {
-    backgroundColor: '#B91C1C',
+    backgroundColor: '#1D4ED8',
   },
   playPauseBtnError: {
     backgroundColor: '#D97706',

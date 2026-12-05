@@ -1,44 +1,23 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { supabase, isConfigured } from '@/lib/supabase';
+import { apiFetch } from '@/lib/apiClient';
 import { Comment } from '@/lib/types';
 
 export default function CommentsModerationPage() {
   const [comments, setComments] = useState<Comment[]>([]);
   const [filter, setFilter] = useState<'all' | 'approved' | 'pending' | 'rejected'>('all');
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const loadComments = useCallback(async () => {
-    if (!isConfigured || !supabase) {
-      setComments([]);
-      return;
-    }
-
     setLoading(true);
+    setErrorMsg('');
     try {
-      const { data, error } = await supabase
-        .from('comments')
-        .select(`
-          id,
-          article_id,
-          user_name,
-          content,
-          likes_count,
-          status,
-          created_at,
-          articles (
-            title
-          )
-        `)
-        .order('created_at', { ascending: false });
-
-      if (error || !data) {
-        setComments([]);
-      } else {
-        setComments(data as unknown as Comment[]);
-      }
-    } catch {
+      const res = await apiFetch<{ comments: Comment[] }>('/api/comments');
+      setComments(res.comments || []);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load comments from MySQL');
       setComments([]);
     } finally {
       setLoading(false);
@@ -46,7 +25,7 @@ export default function CommentsModerationPage() {
   }, []);
 
   useEffect(() => {
-    loadComments();
+    void loadComments();
   }, [loadComments]);
 
   const updateStatus = async (id: string, nextStatus: 'approved' | 'rejected') => {
@@ -54,21 +33,25 @@ export default function CommentsModerationPage() {
       prev.map((c) => (c.id === id ? { ...c, status: nextStatus } : c))
     );
 
-    if (isConfigured && supabase) {
-      await supabase
-        .from('comments')
-        .update({ status: nextStatus })
-        .eq('id', id);
+    try {
+      await apiFetch(`/api/comments/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update comment status');
+      void loadComments();
     }
   };
 
   const deleteComment = async (id: string) => {
     if (!confirm('Are you sure you want to delete this comment?')) return;
-
     setComments((prev) => prev.filter((c) => c.id !== id));
 
-    if (isConfigured && supabase) {
-      await supabase.from('comments').delete().eq('id', id);
+    try {
+      await apiFetch(`/api/comments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch {
+      void loadComments();
     }
   };
 
@@ -82,9 +65,24 @@ export default function CommentsModerationPage() {
       <div style={{ marginBottom: 24 }}>
         <h1 style={{ fontSize: 24, fontWeight: 900 }}>Comments Moderation</h1>
         <p style={{ color: '#71717a', fontSize: 13, marginTop: 4 }}>
-          Review, approve, flag, or remove reader remarks across all published news stories.
+          Review, approve, flag, or remove reader remarks stored in MySQL.
         </p>
       </div>
+
+      {errorMsg ? (
+        <div
+          style={{
+            backgroundColor: 'rgba(239, 68, 68, 0.15)',
+            border: '1px solid rgba(239, 68, 68, 0.3)',
+            color: '#ef4444',
+            borderRadius: 8,
+            padding: 12,
+            marginBottom: 16,
+            fontSize: 13,
+          }}>
+          {errorMsg}
+        </div>
+      ) : null}
 
       {/* Filter Tabs */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
@@ -110,7 +108,11 @@ export default function CommentsModerationPage() {
 
       {/* Comments List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {filtered.length === 0 ? (
+        {loading ? (
+          <div className="card" style={{ textAlign: 'center', padding: 40, color: '#71717a' }}>
+            Loading comments from MySQL...
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="card" style={{ textAlign: 'center', padding: 40, color: '#71717a' }}>
             No comments found in this queue.
           </div>
@@ -166,7 +168,7 @@ export default function CommentsModerationPage() {
               <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 {item.status !== 'approved' && (
                   <button
-                    onClick={() => updateStatus(item.id, 'approved')}
+                    onClick={() => void updateStatus(item.id, 'approved')}
                     style={{
                       backgroundColor: 'rgba(34, 197, 94, 0.15)',
                       color: '#22c55e',
@@ -183,7 +185,7 @@ export default function CommentsModerationPage() {
 
                 {item.status !== 'rejected' && (
                   <button
-                    onClick={() => updateStatus(item.id, 'rejected')}
+                    onClick={() => void updateStatus(item.id, 'rejected')}
                     style={{
                       backgroundColor: 'rgba(245, 158, 11, 0.15)',
                       color: '#f59e0b',
@@ -199,7 +201,7 @@ export default function CommentsModerationPage() {
                 )}
 
                 <button
-                  onClick={() => deleteComment(item.id)}
+                  onClick={() => void deleteComment(item.id)}
                   style={{
                     backgroundColor: 'rgba(239, 68, 68, 0.15)',
                     color: '#ef4444',

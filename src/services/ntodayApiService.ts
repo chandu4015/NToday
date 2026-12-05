@@ -25,8 +25,12 @@ export interface ApiRawArticle {
   category?: string | null;
   district?: string | null;
   mandal?: string | null;
+  reporter_id?: string | number | null;
   reporter_name?: string | null;
   reporter_area?: string | null;
+  reporter_designation?: string | null;
+  designation_post?: string | null;
+  reporter_profile_url?: string | null;
   reporter_avatar?: string | null;
   is_breaking?: boolean;
   view_count?: number;
@@ -203,6 +207,15 @@ export function mapApiArticleToNewsArticle(
     (p) => p.toLowerCase() !== (raw.reporter_name || '').trim().toLowerCase()
   ) || '';
 
+  const explicitDesignation = (raw.reporter_designation || raw.designation_post || '').trim();
+  const reporterIdStr =
+    raw.reporter_id !== undefined && raw.reporter_id !== null && String(raw.reporter_id).trim() !== ''
+      ? String(raw.reporter_id).trim()
+      : undefined;
+  const reporterProfileUrl =
+    (raw.reporter_profile_url || '').trim() ||
+    (reporterIdStr ? `${APP_CONFIG.webBaseUrl.replace(/\/+$/, '')}/reporter-profile/${reporterIdStr}` : undefined);
+
   return {
     id: String(raw.id),
     cardIndex: index + 1,
@@ -210,6 +223,11 @@ export function mapApiArticleToNewsArticle(
     authorName: (raw.reporter_name || 'NTODAY NEWS').trim(),
     authorDesk: uniqueDesk,
     authorAvatar: raw.reporter_avatar || undefined,
+    reporterId: reporterIdStr,
+    reporterDesignation: explicitDesignation || uniqueDesk || undefined,
+    reporterProfileUrl,
+    district: (raw.district || '').trim() || undefined,
+    mandal: (raw.mandal || '').trim() || undefined,
     sourceName: 'NTODAY NEWS',
     sourceCredit: 'NTODAY NEWS',
     sourceUrl: raw.source_url || `${APP_CONFIG.officialLinks.website}/${raw.slug}`,

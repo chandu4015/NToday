@@ -24,10 +24,12 @@ interface ReelsFeedProps {
   onBookmarkChange?: (id: string, isBookmarked: boolean) => void;
   onAddComment?: (articleId: string, comment: NewsComment) => void;
   onActiveIndexChange?: (index: number, article: NewsArticle) => void;
+  onCardSeen?: (article: NewsArticle) => void;
   onLoadMore?: () => void;
   onToggleLike?: (articleId: string, currentLikes: number) => Promise<{ newCount: number; isLiked: boolean } | void>;
   onCardPress?: () => void;
   onOpenShorts?: () => void;
+  bottomSafeAreaHandled?: boolean;
   initialIndex?: number;
 }
 
@@ -39,10 +41,12 @@ export const ReelsFeed = forwardRef<ReelsFeedRef, ReelsFeedProps>(function Reels
     onBookmarkChange,
     onAddComment,
     onActiveIndexChange,
+    onCardSeen,
     onLoadMore,
     onToggleLike,
     onCardPress,
     onOpenShorts,
+    bottomSafeAreaHandled = false,
     initialIndex = 0,
   },
   ref
@@ -113,21 +117,43 @@ export const ReelsFeed = forwardRef<ReelsFeedRef, ReelsFeedProps>(function Reels
   // Expose imperative API for external control (e.g. story selection from Explore screen)
   useImperativeHandle(ref, () => ({
     scrollToIndex: (index: number, animated = true) => {
+      if (articles.length === 0) {
+        activeIndexRef.current = 0;
+        setActiveIndex(0);
+        return;
+      }
       const clampedIndex = Math.max(0, Math.min(index, articles.length - 1));
       logFeed(`Programmatic scroll to index=${clampedIndex} (animated=${animated})`);
       activeIndexRef.current = clampedIndex;
       setActiveIndex(clampedIndex);
       try {
-        flatListRef.current?.scrollToIndex({
-          index: clampedIndex,
-          animated,
-        });
-      } catch (err) {
+        if (PAGE_HEIGHT > 0) {
+          flatListRef.current?.scrollToOffset({
+            offset: clampedIndex * PAGE_HEIGHT,
+            animated,
+          });
+        } else {
+          flatListRef.current?.scrollToIndex({
+            index: clampedIndex,
+            animated,
+          });
+        }
+      } catch {
         // Safe fallback if layout is pending
       }
     },
     getActiveIndex: () => activeIndexRef.current,
   }));
+
+  // Mark whichever card is actively resting in view (including Card 0 on boot or filter switch)
+  useEffect(() => {
+    const currentArticle = articles[activeIndex];
+    if (!currentArticle || !onCardSeen) return;
+    const timer = setTimeout(() => {
+      onCardSeen(currentArticle);
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [activeIndex, articles, onCardSeen]);
 
   // GESTURE & SCROLL LIFECYCLE HANDLERS
 
@@ -281,6 +307,7 @@ export const ReelsFeed = forwardRef<ReelsFeedRef, ReelsFeedProps>(function Reels
               onToggleLike={onToggleLike}
               onCardPress={onCardPress}
               onOpenShorts={onOpenShorts}
+              bottomSafeAreaHandled={bottomSafeAreaHandled}
             />
           </View>
         )}

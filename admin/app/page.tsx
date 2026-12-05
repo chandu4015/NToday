@@ -2,36 +2,26 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { supabase, isConfigured, CHANNEL_ID } from '@/lib/supabase';
+import { apiFetch } from '@/lib/apiClient';
 import { Article } from '@/lib/types';
+
+const CHANNEL_ID = process.env.NEXT_PUBLIC_CHANNEL_ID || 'ntoday-news';
 
 export default function ArticlesDashboard() {
   const [articles, setArticles] = useState<Article[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'published' | 'draft' | 'imported' | 'breaking'>('all');
 
   const loadArticles = useCallback(async () => {
     setLoading(true);
-    if (!isConfigured || !supabase) {
-      setArticles([]);
-      setLoading(false);
-      return;
-    }
-
+    setErrorMsg('');
     try {
-      const { data, error } = await supabase
-        .from('articles')
-        .select('*')
-        .eq('channel_id', CHANNEL_ID)
-        .order('published_at', { ascending: false });
-
-      if (error || !data) {
-        setArticles([]);
-      } else {
-        setArticles(data as Article[]);
-      }
-    } catch {
+      const res = await apiFetch<{ articles: Article[] }>('/api/articles');
+      setArticles(res.articles || []);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load articles from MySQL');
       setArticles([]);
     } finally {
       setLoading(false);
@@ -39,7 +29,7 @@ export default function ArticlesDashboard() {
   }, []);
 
   useEffect(() => {
-    loadArticles();
+    void loadArticles();
   }, [loadArticles]);
 
   const togglePublishStatus = async (article: Article) => {
@@ -48,11 +38,13 @@ export default function ArticlesDashboard() {
       prev.map((a) => (a.id === article.id ? { ...a, status: nextStatus } : a))
     );
 
-    if (isConfigured && supabase) {
-      await supabase
-        .from('articles')
-        .update({ status: nextStatus })
-        .eq('id', article.id);
+    try {
+      await apiFetch(`/api/articles/${encodeURIComponent(article.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+    } catch {
+      void loadArticles();
     }
   };
 
@@ -61,11 +53,13 @@ export default function ArticlesDashboard() {
       prev.map((a) => (a.id === id ? { ...a, status: 'published' } : a))
     );
 
-    if (isConfigured && supabase) {
-      await supabase
-        .from('articles')
-        .update({ status: 'published' })
-        .eq('id', id);
+    try {
+      await apiFetch(`/api/articles/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'published' }),
+      });
+    } catch {
+      void loadArticles();
     }
   };
 
@@ -73,18 +67,21 @@ export default function ArticlesDashboard() {
     if (!confirm('Reject and delete this imported story?')) return;
     setArticles((prev) => prev.filter((a) => a.id !== id));
 
-    if (isConfigured && supabase) {
-      await supabase.from('articles').delete().eq('id', id);
+    try {
+      await apiFetch(`/api/articles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch {
+      void loadArticles();
     }
   };
 
   const deleteArticle = async (id: string) => {
     if (!confirm('Are you sure you want to delete this story?')) return;
-
     setArticles((prev) => prev.filter((a) => a.id !== id));
 
-    if (isConfigured && supabase) {
-      await supabase.from('articles').delete().eq('id', id);
+    try {
+      await apiFetch(`/api/articles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch {
+      void loadArticles();
     }
   };
 
@@ -122,7 +119,7 @@ export default function ArticlesDashboard() {
         <div>
           <h1 style={{ fontSize: 24, fontWeight: 900 }}>Stories & Bulletins</h1>
           <p style={{ color: '#71717a', fontSize: 14 }}>
-            {articles.length} stories found for channel <strong>{CHANNEL_ID}</strong>
+            {articles.length} stories stored in MySQL for channel <strong>{CHANNEL_ID}</strong>
           </p>
         </div>
 
@@ -149,6 +146,21 @@ export default function ArticlesDashboard() {
         </div>
       </div>
 
+      {errorMsg ? (
+        <div
+          style={{
+            backgroundColor: 'rgba(239, 68, 68, 0.15)',
+            border: '1px solid rgba(239, 68, 68, 0.3)',
+            color: '#ef4444',
+            borderRadius: 8,
+            padding: 12,
+            marginBottom: 16,
+            fontSize: 13,
+          }}>
+          {errorMsg}
+        </div>
+      ) : null}
+
       {/* Filter Tabs */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
         {[
@@ -160,7 +172,7 @@ export default function ArticlesDashboard() {
         ].map((tab) => (
           <button
             key={tab.id}
-            onClick={() => setFilterStatus(tab.id as any)}
+            onClick={() => setFilterStatus(tab.id as typeof filterStatus)}
             style={{
               padding: '6px 14px',
               borderRadius: 20,
@@ -192,7 +204,13 @@ export default function ArticlesDashboard() {
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
+            {loading ? (
+              <tr>
+                <td colSpan={6} style={{ padding: 32, textAlign: 'center', color: '#71717a' }}>
+                  Loading stories from MySQL...
+                </td>
+              </tr>
+            ) : filtered.length === 0 ? (
               <tr>
                 <td colSpan={6} style={{ padding: 32, textAlign: 'center', color: '#71717a' }}>
                   No stories found matching your filter criteria.
@@ -263,7 +281,7 @@ export default function ArticlesDashboard() {
                   {/* Status Toggle */}
                   <td style={{ padding: '12px 16px' }}>
                     <button
-                      onClick={() => togglePublishStatus(item)}
+                      onClick={() => void togglePublishStatus(item)}
                       className={`badge ${
                         item.status === 'published' ? 'badge-published' : 'badge-draft'
                       }`}
@@ -283,7 +301,7 @@ export default function ArticlesDashboard() {
                     <div style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
                       {item.status === 'draft' && (
                         <button
-                          onClick={() => publishArticle(item.id)}
+                          onClick={() => void publishArticle(item.id)}
                           style={{
                             backgroundColor: '#16a34a',
                             color: '#ffffff',
@@ -299,7 +317,7 @@ export default function ArticlesDashboard() {
                       )}
                       {item.import_status === 'imported' && (
                         <button
-                          onClick={() => rejectArticle(item.id)}
+                          onClick={() => void rejectArticle(item.id)}
                           style={{
                             backgroundColor: 'rgba(239, 68, 68, 0.15)',
                             color: '#ef4444',
@@ -326,7 +344,7 @@ export default function ArticlesDashboard() {
                         Edit
                       </Link>
                       <button
-                        onClick={() => deleteArticle(item.id)}
+                        onClick={() => void deleteArticle(item.id)}
                         style={{
                           backgroundColor: 'rgba(239, 68, 68, 0.15)',
                           color: '#ef4444',

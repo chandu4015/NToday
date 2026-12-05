@@ -129,7 +129,7 @@ export function CardAudioPlayerBar({
             {isPreparing ? (
               <ActivityIndicator size="small" color="#18181B" />
             ) : isError ? (
-              <Ionicons name="refresh" size={20} color="#E50914" />
+              <Ionicons name="refresh" size={20} color="#3B82F6" />
             ) : (
               <Ionicons
                 name={isPlaying ? 'pause' : 'play'}

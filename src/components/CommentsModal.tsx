@@ -19,7 +19,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NewsComment } from '@/types/news';
 import { CommentsService } from '@/services/commentsService';
 import { StorageService } from '@/services/storageService';
+import { UserFeaturesService } from '@/services/userFeaturesService';
+import { AuthApiError } from '@/services/authApiClient';
 import { useLanguage } from '@/context/LanguageContext';
+import { useAuth } from '@/context/AuthContext';
+import { GoogleLoginPromptModal } from './GoogleLoginPromptModal';
+
+function formatBackendCommentTime(iso?: string): string {
+  if (!iso) return 'Just now';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Just now';
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return date.toLocaleDateString();
+}
 
 interface CommentsModalProps {
   visible: boolean;
@@ -49,38 +64,122 @@ export function CommentsModal({
   const insets = useSafeAreaInsets();
   const [commentText, setCommentText] = useState('');
   const [loadingComments, setLoadingComments] = useState(false);
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [showLoginPrompt, setShowLoginPrompt] = useState(false);
   const [androidKeyboardOffset, setAndroidKeyboardOffset] = useState(0);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const maxOverlayHeightRef = useRef(0);
   const latestOverlayHeightRef = useRef(0);
+  const pendingCommentTextRef = useRef<string | null>(null);
   const { isTelugu: ctxIsTelugu, t } = useLanguage();
+  const { user, signInWithGoogleNow, isLoggingIn, loginError, clearLoginError } = useAuth();
   const isTelugu = propIsTelugu !== undefined ? propIsTelugu : ctxIsTelugu;
 
+  const onFetchCommentsRef = useRef(onFetchComments);
+  const onCommentsLoadedRef = useRef(onCommentsLoaded);
   useEffect(() => {
-    if (!visible || (!articleId && !onFetchComments)) return;
+    onFetchCommentsRef.current = onFetchComments;
+    onCommentsLoadedRef.current = onCommentsLoaded;
+  }, [onFetchComments, onCommentsLoaded]);
+
+  useEffect(() => {
+    if (!visible || (!articleId && !onFetchCommentsRef.current)) return;
+
     let cancelled = false;
-    setLoadingComments(true);
-    const loader = onFetchComments ? onFetchComments() : CommentsService.fetchComments(articleId!);
-    loader
-      .then((serverComments) => {
-        if (!cancelled) {
-          onCommentsLoaded?.(serverComments);
+    void Promise.resolve().then(async () => {
+      if (cancelled) return;
+      setLoadingComments(true);
+      setCommentError(null);
+
+      try {
+        const customFetch = onFetchCommentsRef.current;
+        if (customFetch) {
+          try {
+            const serverComments = await customFetch();
+            if (!cancelled) {
+              onCommentsLoadedRef.current?.(serverComments);
+            }
+          } catch {
+            if (!cancelled) {
+              setCommentError(
+                isTelugu
+                  ? 'వ్యాఖ్యలను లోడ్ చేయలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.'
+                  : 'Could not load comments. Check your connection and try again.'
+              );
+            }
+          }
+          return;
         }
-      })
-      .catch(() => {})
-      .finally(() => {
+
+        const [backendResult, legacyResult] = await Promise.allSettled([
+          UserFeaturesService.getPublicComments(articleId!),
+          CommentsService.fetchComments(articleId!),
+        ]);
+        if (cancelled) return;
+
+        const merged: NewsComment[] = [];
+        const seenKeys = new Set<string>();
+
+        if (backendResult.status === 'fulfilled') {
+          for (const item of backendResult.value) {
+            const mapped: NewsComment = {
+              id: `auth-c-${item.id}`,
+              userName: (item.user_name || t.commentsReaderName).trim(),
+              text: item.comment_text,
+              timeAgo: formatBackendCommentTime(item.created_at),
+              likesCount: 0,
+            };
+            const dedupeKey = `${mapped.userName.toLowerCase()}::${mapped.text.trim()}`;
+            if (!seenKeys.has(dedupeKey)) {
+              seenKeys.add(dedupeKey);
+              merged.push(mapped);
+            }
+          }
+        }
+
+        if (legacyResult.status === 'fulfilled') {
+          for (const legacy of legacyResult.value) {
+            const dedupeKey = `${legacy.userName.toLowerCase()}::${legacy.text.trim()}`;
+            if (!seenKeys.has(dedupeKey)) {
+              seenKeys.add(dedupeKey);
+              merged.push(legacy);
+            }
+          }
+        }
+
+        if (
+          backendResult.status === 'rejected' &&
+          legacyResult.status === 'rejected'
+        ) {
+          const err = backendResult.reason;
+          setCommentError(
+            err instanceof AuthApiError
+              ? err.message
+              : isTelugu
+              ? 'వ్యాఖ్యలను లోడ్ చేయలేకపోయాము.'
+              : 'Could not load comments right now.'
+          );
+        } else {
+          onCommentsLoadedRef.current?.(merged);
+        }
+      } finally {
         if (!cancelled) setLoadingComments(false);
-      });
+      }
+    });
+
     return () => {
       cancelled = true;
     };
-  }, [visible, articleId]);
+  }, [visible, articleId, isTelugu, t.commentsReaderName]);
 
   useEffect(() => {
     if (!visible) {
-      setAndroidKeyboardOffset(0);
-      setIsKeyboardVisible(false);
       maxOverlayHeightRef.current = 0;
+      void Promise.resolve().then(() => {
+        setAndroidKeyboardOffset(0);
+        setIsKeyboardVisible(false);
+      });
       return;
     }
 
@@ -121,39 +220,100 @@ export function CommentsModal({
     }
   };
 
+  const submitAuthenticatedComment = async (text: string, fallbackName: string) => {
+    if (!articleId) return;
+    setSubmittingComment(true);
+    setCommentError(null);
+    try {
+      const created = await UserFeaturesService.addComment(articleId, text);
+      const newComment: NewsComment = {
+        id: `auth-c-${created.id}`,
+        userName: created.user_name || fallbackName || t.commentsReaderName,
+        text: created.comment_text || text,
+        timeAgo: 'Just now',
+        likesCount: 0,
+      };
+      StorageService.addUserCommentHistory({
+        id: newComment.id,
+        articleId,
+        articleTitle: storyTitle,
+        text: newComment.text,
+        createdAt: created.created_at || new Date().toISOString(),
+      }).catch(() => {});
+      setCommentText('');
+      onAddComment(newComment);
+    } catch (err) {
+      if (err instanceof AuthApiError && err.status === 401) {
+        pendingCommentTextRef.current = text;
+        clearLoginError();
+        setShowLoginPrompt(true);
+        return;
+      }
+      const message =
+        err instanceof AuthApiError
+          ? err.message
+          : isTelugu
+          ? 'వ్యాఖ్యను పంపడంలో లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.'
+          : 'Could not post comment. Check your internet connection and try again.';
+      setCommentError(message);
+      Alert.alert(isTelugu ? 'లోపం' : 'Comment Failed', message);
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
+  const handleOverlayGoogleSignIn = async () => {
+    const signedIn = await signInWithGoogleNow();
+    if (!signedIn) return;
+
+    setShowLoginPrompt(false);
+    const pendingText = pendingCommentTextRef.current;
+    pendingCommentTextRef.current = null;
+    if (pendingText && articleId) {
+      await submitAuthenticatedComment(pendingText, signedIn.name || t.commentsReaderName);
+    }
+  };
+
   const handleSend = async () => {
-    if (!commentText.trim()) return;
+    if (!commentText.trim() || submittingComment) return;
 
     const text = commentText.trim();
-    const userName = t.commentsReaderName;
-    setCommentText('');
+    const userName = user?.name || t.commentsReaderName;
 
-    if (onSubmitComment || articleId) {
+    if (onSubmitComment) {
+      setCommentText('');
+      setSubmittingComment(true);
+      setCommentError(null);
       try {
-        const saved = onSubmitComment
-          ? await onSubmitComment(userName, text)
-          : await CommentsService.addComment(articleId!, userName, text);
-        if (articleId && !onSubmitComment) {
-          StorageService.addUserCommentHistory({
-            id: saved.id,
-            articleId,
-            articleTitle: storyTitle,
-            text: saved.text,
-            createdAt: new Date().toISOString(),
-          }).catch(() => {});
-        }
+        const saved = await onSubmitComment(userName, text);
         onAddComment(saved);
-        return;
       } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : String(err);
         if (errMsg.toLowerCase().includes('rate limit')) {
           Alert.alert(t.commentsRateLimitTitle, t.commentsRateLimitMsg);
-          return;
+        } else {
+          setCommentError(errMsg);
         }
-        // Fallback to local
+      } finally {
+        setSubmittingComment(false);
       }
+      return;
     }
 
+    if (articleId) {
+      if (!user) {
+        pendingCommentTextRef.current = text;
+        clearLoginError();
+        setCommentError(null);
+        setShowLoginPrompt(true);
+        return;
+      }
+
+      await submitAuthenticatedComment(text, userName);
+      return;
+    }
+
+    setCommentText('');
     const newComment: NewsComment = {
       id: `comment-${Date.now()}`,
       userName,
@@ -161,17 +321,6 @@ export function CommentsModal({
       timeAgo: 'Just now',
       likesCount: 0,
     };
-
-    if (articleId) {
-      StorageService.addUserCommentHistory({
-        id: newComment.id,
-        articleId,
-        articleTitle: storyTitle,
-        text: newComment.text,
-        createdAt: new Date().toISOString(),
-      }).catch(() => {});
-    }
-
     onAddComment(newComment);
   };
 
@@ -182,15 +331,16 @@ export function CommentsModal({
       transparent
       statusBarTranslucent
       onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        onLayout={handleOverlayLayout}
-        style={[
-          styles.overlay,
-          Platform.OS === 'android' && androidKeyboardOffset > 0
-            ? { paddingBottom: androidKeyboardOffset }
-            : null,
-        ]}>
+      <View style={{ flex: 1 }}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          onLayout={handleOverlayLayout}
+          style={[
+            styles.overlay,
+            Platform.OS === 'android' && androidKeyboardOffset > 0
+              ? { paddingBottom: androidKeyboardOffset }
+              : null,
+          ]}>
         <TouchableOpacity
           style={styles.backdropDismissArea}
           activeOpacity={1}
@@ -232,7 +382,7 @@ export function CommentsModal({
           {/* Comments List */}
           {loadingComments && comments.length === 0 ? (
             <View style={[styles.emptyContainer, isKeyboardVisible && styles.emptyContainerCompact]}>
-              <ActivityIndicator size="small" color="#E50914" />
+              <ActivityIndicator size="small" color="#3B82F6" />
             </View>
           ) : comments.length === 0 ? (
             <View style={[styles.emptyContainer, isKeyboardVisible && styles.emptyContainerCompact]}>
@@ -271,6 +421,39 @@ export function CommentsModal({
             />
           )}
 
+          {/* Error or Sign-in hint bar */}
+          {commentError ? (
+            <View style={styles.errorBanner}>
+              <Ionicons name="alert-circle-outline" size={14} color="#FCA5A5" />
+              <Text style={styles.errorBannerText}>{commentError}</Text>
+            </View>
+          ) : !onSubmitComment ? (
+            user ? (
+              <View style={styles.authStatusBar}>
+                <Ionicons name="logo-google" size={12} color="#3B82F6" />
+                <Text style={styles.authStatusText} numberOfLines={1}>
+                  {isTelugu ? `వ్యాఖ్య పేరు: ${user.name}` : `Commenting as ${user.name}`}
+                </Text>
+              </View>
+            ) : (
+              <TouchableOpacity
+                style={styles.guestSignInPromptBar}
+                onPress={() => {
+                  clearLoginError();
+                  setShowLoginPrompt(true);
+                }}
+                activeOpacity={0.75}>
+                <Ionicons name="logo-google" size={13} color="#3B82F6" />
+                <Text style={styles.guestSignInPromptText}>
+                  {isTelugu
+                    ? 'వ్యాఖ్యానించడానికి Google తో సైన్ ఇన్ చేయండి'
+                    : 'Sign in with Google to comment'}
+                </Text>
+                <Ionicons name="chevron-forward" size={13} color="#A1A1AA" />
+              </TouchableOpacity>
+            )
+          ) : null}
+
           {/* Add Comment Input Bar */}
           <View style={styles.inputBar}>
             <View style={{ flex: 1, position: 'relative' }}>
@@ -290,14 +473,40 @@ export function CommentsModal({
               )}
             </View>
             <TouchableOpacity
-              style={[styles.sendBtn, !commentText.trim() && styles.sendBtnDisabled]}
-              disabled={!commentText.trim()}
+              style={[
+                styles.sendBtn,
+                (!commentText.trim() || submittingComment) && styles.sendBtnDisabled,
+              ]}
+              disabled={!commentText.trim() || submittingComment}
               onPress={handleSend}>
-              <Ionicons name="send" size={18} color="#FFFFFF" />
+              {submittingComment ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Ionicons name="send" size={18} color="#FFFFFF" />
+              )}
             </TouchableOpacity>
           </View>
         </View>
       </KeyboardAvoidingView>
+
+      <GoogleLoginPromptModal
+        visible={visible && showLoginPrompt}
+        asOverlay
+        reason={
+          isTelugu
+            ? 'వ్యాఖ్యను పోస్ట్ చేయడానికి Google తో సైన్ ఇన్ చేయండి.'
+            : 'Sign in with Google to post your comment. Guests can read comments freely.'
+        }
+        loading={isLoggingIn}
+        errorMessage={loginError}
+        onSignIn={handleOverlayGoogleSignIn}
+        onDismiss={() => {
+          pendingCommentTextRef.current = null;
+          setShowLoginPrompt(false);
+          clearLoginError();
+        }}
+      />
+      </View>
     </Modal>
   );
 }
@@ -451,12 +660,58 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
   },
   sendBtnDisabled: {
     backgroundColor: '#3f3f46',
     opacity: 0.5,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(239, 68, 68, 0.3)',
+  },
+  errorBannerText: {
+    color: '#FCA5A5',
+    fontSize: 12,
+    flex: 1,
+  },
+  authStatusBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+    backgroundColor: '#141418',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#27272A',
+  },
+  authStatusText: {
+    color: '#A1A1AA',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  guestSignInPromptBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: '#181822',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#27272A',
+  },
+  guestSignInPromptText: {
+    color: '#E4E4E7',
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
   },
 });

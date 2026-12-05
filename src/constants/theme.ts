@@ -14,6 +14,11 @@ export const Colors = {
     brandRedBright: '#E50914',
     whatsappGreen: '#25D366',         // Round WhatsApp button
     shareBlue: '#2563EB',             // Blue share arrow icon
+    royalBlue: '#2563EB',
+    likeGreen: '#22C55E',             // Vibrant Royal Blue primary icon/accent
+    royalBlueSolid: '#2563EB',        // Solid Royal Blue pill/button background
+    royalBlueDeep: '#1D4ED8',         // Pressed/active Royal Blue
+    royalBlueTint: 'rgba(37, 99, 235, 0.14)',
     iconColor: '#4B5563',             // Action bar default icon color
     iconActive: '#111827',
     badgeDark: 'rgba(0, 0, 0, 0.75)',  // Semi-transparent dark photo badge
@@ -32,6 +37,11 @@ export const Colors = {
     brandRedBright: '#E50914',
     whatsappGreen: '#25D366',
     shareBlue: '#3B82F6',
+    royalBlue: '#3B82F6',
+    likeGreen: '#4ADE80',             // Bright Royal Blue visible on dark surfaces
+    royalBlueSolid: '#2563EB',        // Solid Royal Blue pill/button background
+    royalBlueDeep: '#1D4ED8',
+    royalBlueTint: 'rgba(37, 99, 235, 0.16)',
     iconColor: '#9CA3AF',
     iconActive: '#FFFFFF',
     badgeDark: 'rgba(0, 0, 0, 0.85)',

@@ -4,10 +4,8 @@ import {
   Text,
   StyleSheet,
   Modal,
-  useWindowDimensions,
   LayoutChangeEvent,
   TouchableOpacity,
-  Alert,
   ActivityIndicator,
   Platform,
   Animated,
@@ -30,17 +28,18 @@ import { FeedbackModal } from '@/components/FeedbackModal';
 import { CategoryFilterModal } from '@/components/CategoryFilterModal';
 import { NewsArticle, NewsCategory, NewsComment, TopStory, FeedbackSubmission } from '@/types/news';
 import { useArticles } from '@/hooks/useArticles';
-import { useBookmarks } from '@/hooks/useBookmarks';
 import { useLikes } from '@/hooks/useLikes';
 import { useLanguage } from '@/context/LanguageContext';
 import { usePreferences } from '@/context/PreferencesContext';
+import { useAuth } from '@/context/AuthContext';
+import { UserFeaturesService } from '@/services/userFeaturesService';
+import { APP_CONFIG } from '@/config/appConfig';
 
 export default function MainAppScreen() {
-  const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { isTelugu, t, toggleLanguage } = useLanguage();
-  const { palette, resolvedAppearance } = usePreferences();
-  const isLight = resolvedAppearance === 'light';
+  const { palette } = usePreferences();
+  const { user, savedNewsIds } = useAuth();
   const [activeTab, setActiveTab] = useState<TabKey>('home');
   const [activeFilter, setActiveFilter] = useState<FeedFilterType>('latest');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -54,11 +53,12 @@ export default function MainAppScreen() {
 
   // Unread snapshot list & layout measurement
   const [unreadSessionIds, setUnreadSessionIds] = useState<string[]>([]);
+  const [unreadKnownAtEnterIds, setUnreadKnownAtEnterIds] = useState<string[]>([]);
   const [containerHeight, setContainerHeight] = useState<number>(0);
   const reelsFeedRef = useRef<ReelsFeedRef>(null);
 
-  // Immersive Mode Animation (TopHeader & BottomNavBar hidden by default, slide in/out smoothly on tap)
-  const chromeAnim = useRef(new Animated.Value(0)).current;
+  // Immersive Mode Animation (TopHeader & BottomNavBar hidden by default, glide in/out smoothly on tap)
+  const [chromeAnim] = useState(() => new Animated.Value(0));
   const [isChromeVisible, setIsChromeVisible] = useState<boolean>(false);
 
   // Smooth slide toggle for top header & bottom nav bar on screen click
@@ -80,7 +80,6 @@ export default function MainAppScreen() {
     loading,
     refreshing,
     error,
-    hasMore,
     loadMore,
     refresh,
     markArticleAsRead,
@@ -89,7 +88,6 @@ export default function MainAppScreen() {
     categoryId: selectedCategory === 'all' ? undefined : selectedCategory,
   });
 
-  const { toggleBookmark } = useBookmarks();
   const { toggleLike } = useLikes();
 
   // Dynamic layout measurement to guarantee 100% card snapping
@@ -107,14 +105,22 @@ export default function MainAppScreen() {
 
   // Strict filtered news feed based on TopHeader filter, exact Category, or Bookmarks
   const filteredArticles = useMemo(() => {
-    let list = articles;
+    const savedSet = user ? new Set(savedNewsIds) : null;
+    let list = articles.map((a) => ({
+      ...a,
+      isBookmarked: savedSet ? savedSet.has(a.id) : false,
+    }));
 
     if (showOnlyBookmarks) {
       list = list.filter((a) => a.isBookmarked);
     }
 
     if (activeFilter === 'unread') {
-      list = list.filter((a) => unreadSessionIds.includes(a.id));
+      const unreadSet = new Set(unreadSessionIds);
+      const knownAtEnterSet = new Set(unreadKnownAtEnterIds);
+      list = list.filter(
+        (a) => unreadSet.has(a.id) || (!knownAtEnterSet.has(a.id) && !a.isRead)
+      );
     }
 
     if (selectedCategory !== 'all') {
@@ -128,12 +134,44 @@ export default function MainAppScreen() {
     }
 
     return list;
-  }, [articles, activeFilter, unreadSessionIds, selectedCategory, selectedCategoryObj, showOnlyBookmarks]);
+  }, [
+    articles,
+    activeFilter,
+    unreadSessionIds,
+    unreadKnownAtEnterIds,
+    selectedCategory,
+    selectedCategoryObj,
+    showOnlyBookmarks,
+    user,
+    savedNewsIds,
+  ]);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      reelsFeedRef.current?.scrollToIndex(0, false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeFilter, selectedCategory, showOnlyBookmarks]);
+
+  const handleCardSeen = useCallback(
+    (article: NewsArticle) => {
+      if (!article.isRead) {
+        markArticleAsRead(article.id);
+      }
+      if (user) {
+        UserFeaturesService.recordView(article.id).catch(() => {});
+      }
+    },
+    [markArticleAsRead, user]
+  );
 
   // Mark article as read when user settles on it without disrupting scroll or deleting active card
   const handleActiveIndexChange = (index: number, article: NewsArticle) => {
     if (!article.isRead) {
       markArticleAsRead(article.id);
+    }
+    if (user) {
+      UserFeaturesService.recordView(article.id).catch(() => {});
     }
     // Auto-hide navigation chrome when user swipes to next story (Way2News behavior)
     if (isChromeVisible) {
@@ -153,17 +191,19 @@ export default function MainAppScreen() {
       return;
     }
     if (filter === 'unread') {
-      // Capture stable snapshot of unread articles for this browsing session
+      // Capture stable snapshot of remaining unread articles for this browsing session
       const unread = articles.filter((a) => !a.isRead).map((a) => a.id);
       setUnreadSessionIds(unread);
+      setUnreadKnownAtEnterIds(articles.map((a) => a.id));
     }
     setActiveFilter(filter);
     setShowOnlyBookmarks(false);
-    reelsFeedRef.current?.scrollToIndex(0, false);
+    requestAnimationFrame(() => {
+      reelsFeedRef.current?.scrollToIndex(0, false);
+    });
   };
 
   const handleBookmarkToggle = async (id: string, isBookmarked: boolean) => {
-    await toggleBookmark(id);
     setArticles((prev) =>
       prev.map((a) => (a.id === id ? { ...a, isBookmarked } : a))
     );
@@ -223,17 +263,21 @@ export default function MainAppScreen() {
     : selectedCategory;
 
   const handleReload = useCallback(async () => {
+    setUnreadKnownAtEnterIds([]);
+    setUnreadSessionIds([]);
     reelsFeedRef.current?.scrollToIndex(0, true);
     await refresh();
   }, [refresh]);
 
   const handleOpenShorts = useCallback(() => {
+    if (!APP_CONFIG.features.shortsEnabled) return;
     setIsChromeVisible(false);
     chromeAnim.setValue(0);
     setActiveTab('shorts');
   }, [chromeAnim]);
 
   useEffect(() => {
+    if (!APP_CONFIG.features.shortsEnabled) return;
     // Pre-warm multi-channel News Shorts DB quietly after boot so Shorts open instantly
     const warmTimer = setTimeout(() => {
       ShortsService.syncLocalDiscoveryEngine().catch(() => {});
@@ -244,7 +288,7 @@ export default function MainAppScreen() {
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (activeTab === 'shorts' && !showAccountModal && !showFilterModal) {
+      if (APP_CONFIG.features.shortsEnabled && activeTab === 'shorts' && !showAccountModal && !showFilterModal) {
         setActiveTab('home');
         return true;
       }
@@ -253,34 +297,38 @@ export default function MainAppScreen() {
     return () => sub.remove();
   }, [activeTab, showAccountModal, showFilterModal]);
 
-  const isShortsActive = activeTab === 'shorts';
+  const isShortsActive = APP_CONFIG.features.shortsEnabled && activeTab === 'shorts';
+  const hasBottomDarkBar = !isShortsActive && insets.bottom > 0;
+  const isHeaderInteractive = isChromeVisible && (activeTab === 'home' || activeTab === 'feed');
 
   return (
     <View style={[styles.container, { backgroundColor: isShortsActive ? '#000000' : palette.background }]}>
-      {/* Status bar area adapts smoothly between Dark & Light mode */}
+      {/* Top status bar area stays dark even when the card below is in Light mode */}
       {!isShortsActive ? (
         <View
           style={{
             height: insets.top,
-            backgroundColor: isLight ? '#FFFFFF' : '#000000',
+            backgroundColor: '#000000',
             width: '100%',
+            zIndex: 120,
+            elevation: 18,
           }}
         />
       ) : null}
-      <StatusBar style={isShortsActive ? 'light' : isLight ? 'dark' : 'light'} />
+      <StatusBar style="light" />
 
-      {/* 1. TOP HEADER OVERLAY (Hidden on app open; smoothly slides down on single-tap, like Way2News) */}
+      {/* 1. TOP HEADER OVERLAY (Flush under status bar over the top of photo; no feed shift) */}
       <Animated.View
-        pointerEvents={isChromeVisible && (activeTab === 'home' || activeTab === 'feed') ? 'auto' : 'none'}
+        pointerEvents={isHeaderInteractive ? 'box-none' : 'none'}
         style={[
           styles.headerOverlay,
-          { backgroundColor: isLight ? '#FFFFFF' : '#121214' },
+          { top: !isShortsActive ? insets.top : 0 },
           {
             transform: [
               {
                 translateY: chromeAnim.interpolate({
                   inputRange: [0, 1],
-                  outputRange: [-100, 0],
+                  outputRange: [-140, 0],
                 }),
               },
             ],
@@ -290,8 +338,11 @@ export default function MainAppScreen() {
             }),
           },
         ]}>
-        <View style={styles.headerOverlayInner}>
+        <View
+          style={styles.headerOverlayInner}
+          pointerEvents={isHeaderInteractive ? 'box-none' : 'none'}>
           <TopHeader
+            variant="glass"
             activeFilter={activeFilter}
             unreadCount={unreadCount}
             isTelugu={isTelugu}
@@ -318,22 +369,8 @@ export default function MainAppScreen() {
         </View>
       </Animated.View>
 
-      {/* 3. MAIN CONTENT: REELS-STYLE VERTICAL SWIPING NEWS FEED */}
-      <Animated.View
-        style={[
-          styles.mainContent,
-          {
-            transform: [
-              {
-                translateY: chromeAnim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [0, -56],
-                }),
-              },
-            ],
-          },
-        ]}
-        onLayout={handleLayout}>
+      {/* 3. MAIN CONTENT: REELS-STYLE VERTICAL SWIPING NEWS FEED (Stays fixed in place when overlays appear) */}
+      <View style={styles.mainContent} onLayout={handleLayout}>
         {containerHeight <= 0 ? (
           <View style={{ flex: 1, backgroundColor: palette.background }} />
         ) : (
@@ -341,14 +378,14 @@ export default function MainAppScreen() {
             {activeTab === 'home' &&
               (loading && articles.length === 0 ? (
                 <View style={styles.emptyFeedBox}>
-                  <ActivityIndicator size="large" color="#E50914" />
+                  <ActivityIndicator size="large" color={palette.accent} />
                 </View>
               ) : filteredArticles.length === 0 ? (
                 <View style={styles.emptyFeedBox}>
                   <Ionicons
                     name={error ? 'cloud-offline-outline' : 'checkmark-done-circle'}
                     size={56}
-                    color="#E50914"
+                    color={palette.accent}
                   />
                   <Text style={[styles.emptyFeedTitle, { color: palette.textPrimary }]}>
                     {error
@@ -397,10 +434,12 @@ export default function MainAppScreen() {
                   onBookmarkChange={handleBookmarkToggle}
                   onAddComment={handleAddComment}
                   onActiveIndexChange={handleActiveIndexChange}
+                  onCardSeen={handleCardSeen}
                   onLoadMore={loadMore}
                   onToggleLike={toggleLike}
                   onCardPress={handleToggleChrome}
-                  onOpenShorts={handleOpenShorts}
+                  onOpenShorts={APP_CONFIG.features.shortsEnabled ? handleOpenShorts : undefined}
+                  bottomSafeAreaHandled={!isShortsActive}
                 />
               ))}
 
@@ -414,16 +453,18 @@ export default function MainAppScreen() {
                 onBookmarkChange={handleBookmarkToggle}
                 onAddComment={handleAddComment}
                 onActiveIndexChange={handleActiveIndexChange}
+                onCardSeen={handleCardSeen}
                 onLoadMore={loadMore}
                 onToggleLike={toggleLike}
                 onCardPress={handleToggleChrome}
-                onOpenShorts={handleOpenShorts}
+                onOpenShorts={APP_CONFIG.features.shortsEnabled ? handleOpenShorts : undefined}
+                bottomSafeAreaHandled={!isShortsActive}
               />
             )}
 
             {activeTab === 'videos' && <VideosView isTelugu={isTelugu} />}
 
-            {activeTab === 'shorts' && (
+            {APP_CONFIG.features.shortsEnabled && activeTab === 'shorts' && (
               <NewsShortsView
                 isTelugu={isTelugu}
                 isActiveScreen={true}
@@ -441,12 +482,24 @@ export default function MainAppScreen() {
             )}
           </>
         )}
-      </Animated.View>
+      </View>
 
-      {/* 4. WAY2NEWS STYLE FOOTER BAR (Hidden by default in immersive mode; smoothly slides up on tap) */}
+      {/* Bottom system navigation bar area stays dark below the card */}
+      {hasBottomDarkBar ? (
+        <View
+          style={{
+            height: insets.bottom,
+            backgroundColor: '#000000',
+            width: '100%',
+            zIndex: 5,
+          }}
+        />
+      ) : null}
+
+      {/* 4. GLASS FOOTER BAR (Attached flush to bottom end of screen; smoothly glides in on tap) */}
       {!isShortsActive ? (
         <Animated.View
-          pointerEvents={isChromeVisible ? 'auto' : 'none'}
+          pointerEvents={isChromeVisible ? 'box-none' : 'none'}
           style={[
             styles.bottomNavOverlay,
             {
@@ -454,7 +507,7 @@ export default function MainAppScreen() {
                 {
                   translateY: chromeAnim.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [90, 0],
+                    outputRange: [120, 0],
                   }),
                 },
               ],
@@ -464,18 +517,23 @@ export default function MainAppScreen() {
               }),
             },
           ]}>
-          <BottomNavBar
-            isTelugu={isTelugu}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            onHomePress={() => {
-              setActiveTab('home');
-              reelsFeedRef.current?.scrollToIndex(0, true);
-            }}
-            onNewsPlusPress={() => setShowFilterModal(true)}
-            onReloadPress={handleReload}
-            isReloading={refreshing}
-          />
+          <View
+            style={styles.bottomNavOverlayInner}
+            pointerEvents={isChromeVisible ? 'box-none' : 'none'}>
+            <BottomNavBar
+              variant="glass"
+              isTelugu={isTelugu}
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              onHomePress={() => {
+                setActiveTab('home');
+                reelsFeedRef.current?.scrollToIndex(0, true);
+              }}
+              onNewsPlusPress={() => setShowFilterModal(true)}
+              onReloadPress={handleReload}
+              isReloading={refreshing}
+            />
+          </View>
         </Animated.View>
       ) : null}
 
@@ -492,7 +550,7 @@ export default function MainAppScreen() {
         selectedCategory={selectedCategory}
         isTelugu={isTelugu}
         onSelectCategory={handleSelectCategory}
-        onOpenShorts={handleOpenShorts}
+        onOpenShorts={APP_CONFIG.features.shortsEnabled ? handleOpenShorts : undefined}
         onClose={() => setShowFilterModal(false)}
       />
 
@@ -519,7 +577,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     ...(Platform.OS === 'web'
       ? {
-          height: '100vh',
           // @ts-ignore
           height: '100dvh',
           overflow: 'hidden',
@@ -533,8 +590,8 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: 100,
-    elevation: 10,
-    backgroundColor: '#121214',
+    elevation: 14,
+    backgroundColor: 'transparent',
     alignItems: 'center',
   },
   headerOverlayInner: {
@@ -556,8 +613,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#E50914',
-    paddingHorizontal: 16,
+    backgroundColor: 'rgba(37, 99, 235, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.25)',
+    marginHorizontal: 12,
+    marginTop: 2,
+    borderRadius: 12,
+    paddingHorizontal: 14,
     paddingVertical: 6,
   },
   activeFilterText: {
@@ -586,7 +648,7 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   resetFeedBtn: {
-    backgroundColor: '#E50914',
+    backgroundColor: '#2563EB',
     paddingHorizontal: 20,
     paddingVertical: 10,
     borderRadius: 20,
@@ -607,7 +669,13 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: 90,
-    elevation: 9,
+    elevation: 12,
+    backgroundColor: 'transparent',
+    alignItems: 'center',
+  },
+  bottomNavOverlayInner: {
+    width: '100%',
+    maxWidth: 480,
   },
   accountModalWrapper: {
     flex: 1,

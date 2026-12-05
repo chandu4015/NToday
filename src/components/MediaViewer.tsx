@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, StyleSheet, Image, TouchableOpacity, Platform } from 'react-native';
+import { View, StyleSheet, Image, TouchableOpacity, Pressable, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { NewsArticle } from '@/types/news';
@@ -8,18 +8,55 @@ interface MediaViewerProps {
   article: NewsArticle;
   height?: number | string;
   isActive?: boolean;
+  onSingleTap?: () => void;
+  onDoubleTap?: () => void;
 }
 
 export function MediaViewer({
   article,
   height = '100%',
   isActive = true,
+  onSingleTap,
+  onDoubleTap,
 }: MediaViewerProps) {
   const isVideo = article.mediaType === 'video' && !!article.videoUrl;
   const [isMuted, setIsMuted] = useState(true);
   const [isPlaying, setIsPlaying] = useState(true);
   const [hasImageError, setHasImageError] = useState(false);
   const webVideoRef = useRef<any>(null);
+  const lastTapRef = useRef<number>(0);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current) {
+        clearTimeout(singleTapTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleMediaPress = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 280) {
+      if (singleTapTimerRef.current) {
+        clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapRef.current = 0;
+      onDoubleTap?.();
+      return;
+    }
+
+    lastTapRef.current = now;
+    if (singleTapTimerRef.current) {
+      clearTimeout(singleTapTimerRef.current);
+    }
+    singleTapTimerRef.current = setTimeout(() => {
+      singleTapTimerRef.current = null;
+      lastTapRef.current = 0;
+      onSingleTap?.();
+    }, 240);
+  };
 
   // Fallback random news images if an image fails or is empty
   const fallbackImages = [
@@ -89,13 +126,15 @@ export function MediaViewer({
   return (
     <View style={[styles.container, { height }]}>
       <View style={styles.mediaBox}>
-        {/* Full-bleed Photo (Edge to edge, resizeMode cover, no rounded corners, no badges/text overlays) */}
-        <Image
-          source={{ uri: safeImageUri }}
-          style={styles.image}
-          resizeMode="cover"
-          onError={() => setHasImageError(true)}
-        />
+        {/* Full-bleed Photo (Edge to edge, resizeMode cover; single-tap toggles chrome, double-tap opens centered preview) */}
+        <Pressable style={StyleSheet.absoluteFill} onPress={handleMediaPress}>
+          <Image
+            source={{ uri: safeImageUri }}
+            style={styles.image}
+            resizeMode="cover"
+            onError={() => setHasImageError(true)}
+          />
+        </Pressable>
 
         {/* Video Player & Controls (Only for video cards) */}
         {isVideo && (

@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLanguage } from '@/context/LanguageContext';
 import { usePreferences } from '@/context/PreferencesContext';
+import { GlassChromeSurface } from './GlassChromeSurface';
 
 export type TabKey = 'home' | 'live' | 'feed' | 'videos' | 'explore' | 'shorts';
 
@@ -11,6 +12,7 @@ export interface BottomNavBarProps {
   activeTab?: TabKey;
   onTabChange?: (tab: TabKey) => void;
   isTelugu?: boolean;
+  variant?: 'solid' | 'glass';
   onHomePress?: () => void;
   onNewsPlusPress?: () => void;
   onReloadPress?: () => void;
@@ -21,6 +23,7 @@ export function BottomNavBar({
   activeTab = 'home',
   onTabChange,
   isTelugu: _propIsTelugu,
+  variant = 'solid',
   onHomePress,
   onNewsPlusPress,
   onReloadPress,
@@ -30,6 +33,7 @@ export function BottomNavBar({
   const { t } = useLanguage();
   const { resolvedAppearance } = usePreferences();
   const isLight = resolvedAppearance === 'light';
+  const isGlass = variant === 'glass';
 
   const handleHome = () => {
     if (onHomePress) {
@@ -53,16 +57,15 @@ export function BottomNavBar({
     }
   };
 
-  return (
-    <View
-      style={[
-        styles.navContainer,
-        {
-          paddingBottom: Math.max(insets.bottom, 6),
-          backgroundColor: isLight ? '#FFFFFF' : '#0E0E12',
-          borderTopColor: isLight ? '#E2E8F0' : '#25252B',
-        },
-      ]}>
+  const navLabelStyle = [
+    styles.navLabel,
+    isGlass ? styles.glassNavLabel : isLight && { color: '#475569' },
+  ];
+
+  const iconColor = isGlass ? '#FFFFFF' : isLight ? '#0F172A' : '#FFFFFF';
+
+  const navContent = (
+    <>
       {/* 1. Left: Home (Back to Top / Home) */}
       <TouchableOpacity
         style={styles.navItem}
@@ -70,18 +73,20 @@ export function BottomNavBar({
         activeOpacity={0.7}
         hitSlop={{ top: 10, bottom: 10, left: 15, right: 15 }}
         accessibilityLabel="Home">
-        <Ionicons name="arrow-back" size={22} color={isLight ? '#0F172A' : '#FFFFFF'} />
-        <Text style={[styles.navLabel, isLight && { color: '#475569' }]}>{t.homeBtn}</Text>
+        <Ionicons name="arrow-back" size={22} color={iconColor} />
+        <Text style={navLabelStyle}>{t.homeBtn}</Text>
       </TouchableOpacity>
 
       {/* 2. Middle: Creative News+ Pill Button (Custom branded touch) */}
       <TouchableOpacity
         style={[
           styles.newsPlusPill,
-          isLight && {
-            backgroundColor: '#E50914',
-            borderColor: '#E50914',
-          },
+          isGlass
+            ? styles.glassNewsPlusPill
+            : isLight && {
+                backgroundColor: '#2563EB',
+                borderColor: '#2563EB',
+              },
         ]}
         onPress={handleNewsPlus}
         activeOpacity={0.85}
@@ -99,19 +104,47 @@ export function BottomNavBar({
         hitSlop={{ top: 12, bottom: 12, left: 20, right: 20 }}
         accessibilityLabel="Reload News Feed">
         {isReloading ? (
-          <ActivityIndicator size="small" color="#E50914" style={{ height: 22 }} />
+          <ActivityIndicator size="small" color={isLight ? '#2563EB' : '#3B82F6'} style={{ height: 22 }} />
         ) : (
-          <Ionicons name="reload" size={21} color={isLight ? '#0F172A' : '#FFFFFF'} />
+          <Ionicons name="reload" size={21} color={iconColor} />
         )}
         <Text
           style={[
-            styles.navLabel,
-            isLight && { color: '#475569' },
-            isReloading && { color: '#E50914' },
+            navLabelStyle,
+            isReloading && { color: isLight ? '#2563EB' : '#3B82F6' },
           ]}>
           {isReloading ? t.loadingBtn : t.reloadBtn}
         </Text>
       </TouchableOpacity>
+    </>
+  );
+
+  if (isGlass) {
+    return (
+      <GlassChromeSurface
+        position="bottom"
+        style={[
+          styles.navContainer,
+          styles.glassNavContainer,
+          { paddingBottom: Math.max(insets.bottom + 6, 10) },
+        ]}>
+        {navContent}
+      </GlassChromeSurface>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        styles.navContainer,
+        styles.solidNavContainer,
+        {
+          paddingBottom: Math.max(insets.bottom, 6),
+          backgroundColor: isLight ? '#FFFFFF' : '#0E0E12',
+          borderTopColor: isLight ? '#E2E8F0' : '#25252B',
+        },
+      ]}>
+      {navContent}
     </View>
   );
 }
@@ -121,12 +154,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    minHeight: 56,
+  },
+  solidNavContainer: {
     backgroundColor: '#0E0E12',
     paddingHorizontal: 32,
     paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: '#25252B',
-    minHeight: 56,
+  },
+  glassNavContainer: {
+    paddingHorizontal: 32,
+    paddingTop: 14,
+    minHeight: 70,
+    backgroundColor: 'transparent',
   },
   navItem: {
     alignItems: 'center',
@@ -138,6 +179,14 @@ const styles = StyleSheet.create({
     color: '#A1A1AA',
     fontSize: 10.5,
     fontWeight: '600',
+  },
+  glassNavLabel: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+    textShadowColor: 'rgba(0, 0, 0, 0.35)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
   },
   // Creative News+ Pill Button
   newsPlusPill: {
@@ -156,6 +205,15 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.35,
     shadowRadius: 4,
     elevation: 3,
+  },
+  glassNewsPlusPill: {
+    backgroundColor: 'rgba(54, 60, 76, 0.68)',
+    borderColor: 'rgba(255, 255, 255, 0.44)',
+    borderWidth: 1,
+    borderRadius: 24,
+    paddingHorizontal: 26,
+    paddingVertical: 9,
+    elevation: 0,
   },
   newsPlusText: {
     color: '#FFFFFF',

@@ -1,16 +1,16 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { supabase, isConfigured, CHANNEL_ID } from '@/lib/supabase';
-import { Article } from '@/lib/types';
+import { apiFetch } from '@/lib/apiClient';
+import { Article, Category } from '@/lib/types';
 
 interface ArticleFormProps {
   initialData?: Partial<Article>;
   isEdit?: boolean;
 }
 
-const CATEGORIES = [
+const DEFAULT_CATEGORIES = [
   { id: 'cat-politics', label: 'రాజకీయాలు (Politics)' },
   { id: 'cat-crime', label: 'క్రైమ్ (Crime)' },
   { id: 'cat-weather', label: 'వాతావరణం (Weather)' },
@@ -24,7 +24,6 @@ const CATEGORIES = [
   { id: 'cat-andhra', label: 'ఆంధ్రప్రదేశ్ (Andhra Pradesh)' },
 ];
 
-// Trim text to the nearest full sentence under limit for imported/auto-filled card summaries
 function trimToSentenceUnderLimit(text: string, maxChars: number = 380): string {
   if (!text) return '';
   if (text.length <= maxChars) return text;
@@ -46,6 +45,7 @@ function trimToSentenceUnderLimit(text: string, maxChars: number = 380): string 
 export default function ArticleForm({ initialData = {}, isEdit = false }: ArticleFormProps) {
   const router = useRouter();
 
+  const [categoryOptions, setCategoryOptions] = useState(DEFAULT_CATEGORIES);
   const [title, setTitle] = useState(initialData.title || '');
   const [titleEn, setTitleEn] = useState(initialData.title_en || '');
   const [summary, setSummary] = useState(initialData.summary || '');
@@ -57,50 +57,49 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
   const [videoUrl, setVideoUrl] = useState(initialData.video_url || '');
   const [author, setAuthor] = useState(initialData.author || 'Desk Reporter');
   const [source, setSource] = useState(initialData.source || 'NTODAY NEWS');
-  const [status, setStatus] = useState<'published' | 'draft' | 'archived'>(initialData.status || 'published');
+  const [status, setStatus] = useState<'published' | 'draft' | 'archived'>(
+    initialData.status || 'published'
+  );
   const [isBreaking, setIsBreaking] = useState(Boolean(initialData.is_breaking));
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Handle uploading image file to Supabase Storage bucket 'article-images'
+  useEffect(() => {
+    apiFetch<{ categories: Category[] }>('/api/categories')
+      .then((res) => {
+        if (Array.isArray(res.categories) && res.categories.length > 0) {
+          setCategoryOptions(
+            res.categories.map((c) => ({
+              id: c.id,
+              label: c.name_en ? `${c.name} (${c.name_en})` : c.name,
+            }))
+          );
+        }
+      })
+      .catch(() => {
+        // Keep built-in category defaults if MySQL categories table has no rows yet
+      });
+  }, []);
+
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!isConfigured || !supabase) {
-      alert('Supabase keys not configured. Please paste a direct image URL instead.');
-      return;
-    }
-
     setUploadingImage(true);
     try {
-      const ext = file.name.split('.').pop();
-      const fileName = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}.${ext}`;
-      const filePath = `news/${fileName}`;
-
-      const { data, error } = await supabase.storage
-        .from('article-images')
-        .upload(filePath, file, {
-          cacheControl: '3600',
-          upsert: true,
-        });
-
-      if (error) {
-        throw error;
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await apiFetch<{ url: string }>('/api/upload', {
+        method: 'POST',
+        body: formData,
+      });
+      if (res.url) {
+        setImageUrl(res.url);
       }
-
-      // Retrieve public URL
-      const { data: urlData } = supabase.storage
-        .from('article-images')
-        .getPublicUrl(filePath);
-
-      if (urlData?.publicUrl) {
-        setImageUrl(urlData.publicUrl);
-      }
-    } catch (err: any) {
-      alert(`Image upload error: ${err?.message || 'Failed to upload'}`);
+    } catch (err: unknown) {
+      alert(`Image upload error: ${err instanceof Error ? err.message : 'Failed to upload'}`);
     } finally {
       setUploadingImage(false);
     }
@@ -123,12 +122,19 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
     setSaving(true);
 
     const payload = {
-      channel_id: CHANNEL_ID,
       category_id: categoryId,
       title: title.trim(),
       title_en: titleEn.trim() || null,
-      summary: summary.trim() ? summary.trim() : (content.trim() ? trimToSentenceUnderLimit(content.trim(), 380) : null),
-      summary_en: summaryEn.trim() ? summaryEn.trim() : (contentEn.trim() ? trimToSentenceUnderLimit(contentEn.trim(), 380) : null),
+      summary: summary.trim()
+        ? summary.trim()
+        : content.trim()
+        ? trimToSentenceUnderLimit(content.trim(), 380)
+        : null,
+      summary_en: summaryEn.trim()
+        ? summaryEn.trim()
+        : contentEn.trim()
+        ? trimToSentenceUnderLimit(contentEn.trim(), 380)
+        : null,
       content: content.trim(),
       content_en: contentEn.trim() || null,
       image_url: imageUrl.trim(),
@@ -140,34 +146,26 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
       published_at: initialData.published_at || new Date().toISOString(),
     };
 
-    if (isConfigured && supabase) {
-      try {
-        if (isEdit && initialData.id) {
-          const { error } = await supabase
-            .from('articles')
-            .update(payload)
-            .eq('id', initialData.id);
-
-          if (error) throw error;
-        } else {
-          const { error } = await supabase
-            .from('articles')
-            .insert(payload);
-
-          if (error) throw error;
-        }
-      } catch (err: any) {
-        setErrorMsg(err?.message || 'Failed to save to database');
-        setSaving(false);
-        return;
+    try {
+      if (isEdit && initialData.id) {
+        await apiFetch(`/api/articles/${encodeURIComponent(initialData.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiFetch('/api/articles', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
       }
-    } else {
-      console.log('[Demo Mode] Saved article payload:', payload);
-    }
 
-    setSaving(false);
-    router.push('/');
-    router.refresh();
+      router.push('/');
+      router.refresh();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save to MySQL database');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -256,7 +254,7 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
             )}
           </div>
 
-          {/* Card Body / Summary Field (Soft limit: 380 chars, ~10 lines) */}
+          {/* Card Body / Summary Field */}
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
               <label style={{ fontSize: 13, fontWeight: 800 }}>
@@ -328,10 +326,10 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
           {/* Full Story Content */}
           <div className="card">
             <label style={{ display: 'block', fontSize: 13, fontWeight: 800, marginBottom: 4 }}>
-              Full Story Content (పూర్తి వార్తా కథనం - 'Read More' తెరపై) *
+              Full Story Content (పూర్తి వార్తా కథనం - &apos;Read More&apos; తెరపై) *
             </label>
             <p style={{ fontSize: 12, color: '#71717a', marginBottom: 8 }}>
-              Full detailed report displayed when readers tap 'Read more...'.
+              Full detailed report displayed when readers tap &apos;Read more...&apos;.
             </p>
             <textarea
               required
@@ -389,7 +387,7 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
               </label>
               <select
                 value={status}
-                onChange={(e) => setStatus(e.target.value as any)}
+                onChange={(e) => setStatus(e.target.value as 'published' | 'draft' | 'archived')}
                 style={{
                   width: '100%',
                   backgroundColor: '#121214',
@@ -423,7 +421,7 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
                   fontSize: 13,
                   outline: 'none',
                 }}>
-                {CATEGORIES.map((c) => (
+                {categoryOptions.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.label}
                   </option>
@@ -465,10 +463,10 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
               </div>
             ) : null}
 
-            {/* File Upload to Supabase Storage */}
+            {/* File Upload to Server Disk Storage */}
             <div style={{ marginBottom: 12 }}>
               <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>
-                Upload Image to Storage Bucket
+                Upload Image File
               </label>
               <input
                 type="file"
@@ -477,7 +475,9 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
                 disabled={uploadingImage}
                 style={{ fontSize: 12, color: '#a1a1aa' }}
               />
-              {uploadingImage && <p style={{ fontSize: 11, color: '#e50914', marginTop: 4 }}>Uploading to Supabase...</p>}
+              {uploadingImage && (
+                <p style={{ fontSize: 11, color: '#e50914', marginTop: 4 }}>Uploading image...</p>
+              )}
             </div>
 
             {/* Or Direct Image URL */}
@@ -486,10 +486,11 @@ export default function ArticleForm({ initialData = {}, isEdit = false }: Articl
                 Or Image URL
               </label>
               <input
-                type="url"
+                type="text"
+                inputMode="url"
                 value={imageUrl}
                 onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="https://images.unsplash.com/..."
+                placeholder="https://images.unsplash.com/... or /api/uploads/..."
                 style={{
                   width: '100%',
                   backgroundColor: '#121214',

@@ -20,11 +20,16 @@ import { AccountService } from '@/services/accountService';
 import { AppUpdateSnapshot, AppUpdatesService } from '@/services/appUpdatesService';
 import { ArticlesService } from '@/services/articlesService';
 import { isSupabaseReady } from '@/services/supabaseClient';
+import { UserFeaturesService } from '@/services/userFeaturesService';
 import { NewsArticle } from '@/types/news';
 import { UserProfile } from '@/types/user';
 import { useLanguage } from '@/context/LanguageContext';
 import { usePreferences } from '@/context/PreferencesContext';
+import { useAuth } from '@/context/AuthContext';
+import { APP_CONFIG } from '@/config/appConfig';
 import { FullArticleModal } from './FullArticleModal';
+import { GoogleSignInButton } from './GoogleSignInButton';
+import { GoogleLoginPromptModal } from './GoogleLoginPromptModal';
 import {
   AccountBanner,
   AccountMenuRow,
@@ -34,6 +39,7 @@ import {
 import { EditProfileScreen } from './account/EditProfileScreen';
 import {
   BookmarksScreen,
+  LikedNewsScreen,
   MyCommentsScreen,
   MySubmissionsScreen,
   ReadingHistoryScreen,
@@ -48,14 +54,17 @@ import {
 } from './account/PreferencesScreens';
 import { FollowUsScreen, PrivacySafetyScreen } from './account/PrivacyFollowScreens';
 import { FeedbackScreen } from './account/FeedbackScreen';
+import { ReporterPanelScreen } from './account/ReporterPanelScreen';
 import { ShortsDiagnosticsModal } from './shorts/ShortsDiagnosticsModal';
 
 type AccountRoute =
   | 'main'
   | 'edit_profile'
+  | 'reporter_panel'
   | 'my_submissions'
   | 'reading_history'
   | 'bookmarks'
+  | 'liked_news'
   | 'saved_shorts'
   | 'my_comments'
   | 'feed_content'
@@ -88,9 +97,24 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
   const { isTelugu: ctxIsTelugu, language, t, setLanguage } = useLanguage();
   const isTelugu = ctxIsTelugu ?? propIsTelugu ?? true;
   const { preferences, palette } = usePreferences();
+  const {
+    user: googleUser,
+    savedNewsIds,
+    likedNewsIds,
+    isLoggingIn,
+    loginError,
+    clearLoginError,
+    signInWithGoogleNow,
+    logout: googleLogout,
+  } = useAuth();
 
   const [route, setRoute] = useState<AccountRoute>('main');
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [showGooglePrompt, setShowGooglePrompt] = useState(false);
+  const [googlePromptReason, setGooglePromptReason] = useState<string | undefined>(undefined);
+  const [pendingProtectedRoute, setPendingProtectedRoute] = useState<
+    'reading_history' | 'bookmarks' | 'liked_news' | 'my_comments' | null
+  >(null);
   const [statusBanner, setStatusBanner] = useState<{
     type: 'success' | 'info' | 'error';
     message: string;
@@ -99,6 +123,7 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
   // Activity counts shown as subtle trailing counters/badges
   const [counts, setCounts] = useState({
     bookmarks: 0,
+    likes: 0,
     history: 0,
     savedShorts: 0,
     comments: 0,
@@ -166,45 +191,77 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
   };
 
   const refreshCounts = useCallback(async () => {
-    const [bms, hist, shorts, cmts] = await Promise.all([
-      StorageService.getBookmarks(),
-      StorageService.getReadArticleIds(),
-      StorageService.getSavedShortIds(),
-      StorageService.getUserCommentsHistory(),
+    const shorts = await StorageService.getSavedShortIds().catch(() => []);
+    if (!googleUser) {
+      setBookmarkedIds([]);
+      setCounts({
+        bookmarks: 0,
+        likes: 0,
+        history: 0,
+        savedShorts: shorts.length,
+        comments: 0,
+      });
+      return;
+    }
+
+    const [savedRes, histRes, cmtsRes, accountLikes] = await Promise.allSettled([
+      UserFeaturesService.getSavedNews(),
+      UserFeaturesService.getViewedHistory(),
+      UserFeaturesService.getMyComments(),
+      StorageService.getAccountLikedNews(String(googleUser.id)),
     ]);
-    setBookmarkedIds(bms);
+
+    const savedIds =
+      savedRes.status === 'fulfilled'
+        ? savedRes.value.map((item) => String(item.news_id))
+        : savedNewsIds;
+    const localLikedCount =
+      accountLikes.status === 'fulfilled'
+        ? accountLikes.value.length
+        : likedNewsIds.length;
+    setBookmarkedIds(savedIds);
     setCounts({
-      bookmarks: bms.length,
-      history: hist.length,
+      bookmarks: savedIds.length,
+      likes: Math.max(localLikedCount, likedNewsIds.length),
+      history: histRes.status === 'fulfilled' ? histRes.value.length : 0,
       savedShorts: shorts.length,
-      comments: cmts.length,
+      comments: cmtsRes.status === 'fulfilled' ? cmtsRes.value.length : 0,
     });
-  }, []);
+  }, [googleUser, savedNewsIds, likedNewsIds]);
 
   useEffect(() => {
     AuthService.getCurrentUser().then((user) => {
       setUserProfile(user);
     });
-    refreshCounts();
+    void Promise.resolve().then(() => refreshCounts());
   }, [refreshCounts]);
 
+  const activeRoute: AccountRoute =
+    !googleUser &&
+    (route === 'bookmarks' ||
+      route === 'liked_news' ||
+      route === 'reading_history' ||
+      route === 'my_comments')
+      ? 'main'
+      : route;
+
   useEffect(() => {
-    if (route === 'main') {
-      refreshCounts();
+    if (activeRoute === 'main') {
+      void Promise.resolve().then(() => refreshCounts());
     }
-  }, [route, refreshCounts]);
+  }, [activeRoute, refreshCounts]);
 
   // Handle Android hardware back inside Account sub-screens
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (route !== 'main') {
+      if (activeRoute !== 'main') {
         setRoute('main');
         return true;
       }
       return false;
     });
     return () => sub.remove();
-  }, [route]);
+  }, [activeRoute]);
 
   // OTP countdown timer
   useEffect(() => {
@@ -306,9 +363,12 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
           text: isTelugu ? 'లాగ్ అవుట్' : 'Logout',
           style: 'destructive',
           onPress: async () => {
-            await AuthService.logout();
+            await Promise.allSettled([googleLogout(), AuthService.logout()]);
             setUserProfile(null);
+            setPendingProtectedRoute(null);
+            setShowGooglePrompt(false);
             setRoute('main');
+            setCounts((prev) => ({ ...prev, bookmarks: 0, likes: 0, history: 0, comments: 0 }));
             setStatusBanner({
               type: 'info',
               message: isTelugu ? 'మీరు లాగ్ అవుట్ అయ్యారు.' : 'You have logged out cleanly.',
@@ -319,10 +379,59 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
     );
   };
 
-  const handleOpenArticle = useCallback((article: NewsArticle) => {
-    StorageService.markArticleAsRead(article.id);
-    setActiveArticle(article);
-  }, []);
+  const handleDirectGoogleSignIn = useCallback(async () => {
+    clearLoginError();
+    const signedIn = await signInWithGoogleNow();
+    if (signedIn) {
+      setStatusBanner({
+        type: 'success',
+        message: isTelugu
+          ? `స్వాగతం ${signedIn.name}! Google ఖాతాతో సైన్ ఇన్ అయ్యారు.`
+          : `Signed in as ${signedIn.name}.`,
+      });
+    }
+  }, [clearLoginError, signInWithGoogleNow, isTelugu]);
+
+  const openProtectedAccountRoute = useCallback(
+    (
+      target: 'reading_history' | 'bookmarks' | 'liked_news' | 'my_comments',
+      reasonEn: string,
+      reasonTe: string
+    ) => {
+      if (googleUser) {
+        setRoute(target);
+        return;
+      }
+      setPendingProtectedRoute(target);
+      setGooglePromptReason(isTelugu ? reasonTe : reasonEn);
+      clearLoginError();
+      setShowGooglePrompt(true);
+    },
+    [googleUser, isTelugu, clearLoginError]
+  );
+
+  const handleGoogleOverlaySignIn = useCallback(async () => {
+    const signedIn = await signInWithGoogleNow();
+    if (!signedIn) return;
+
+    setShowGooglePrompt(false);
+    const nextRoute = pendingProtectedRoute;
+    setPendingProtectedRoute(null);
+    if (nextRoute) {
+      setRoute(nextRoute);
+    }
+  }, [signInWithGoogleNow, pendingProtectedRoute]);
+
+  const handleOpenArticle = useCallback(
+    (article: NewsArticle) => {
+      StorageService.markArticleAsRead(article.id);
+      if (googleUser) {
+        UserFeaturesService.recordView(article.id).catch(() => {});
+      }
+      setActiveArticle(article);
+    },
+    [googleUser]
+  );
 
   const handleOpenArticleById = useCallback(
     async (articleId: string) => {
@@ -351,14 +460,6 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
     [handleOpenArticle, isTelugu]
   );
 
-  const handleToggleBookmark = useCallback(
-    async (articleId: string) => {
-      await StorageService.toggleBookmark(articleId);
-      await refreshCounts();
-    },
-    [refreshCounts]
-  );
-
   const fontSizeLabel = useMemo(() => {
     const map = {
       small: isTelugu ? 'చిన్నది' : 'Small',
@@ -380,7 +481,7 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
 
   // Sub-screen routing inside Account container
   const renderSubScreen = () => {
-    switch (route) {
+    switch (activeRoute) {
       case 'edit_profile':
         return (
           <EditProfileScreen
@@ -392,6 +493,15 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
             onOpenVerifyMobile={handleOpenAuth}
           />
         );
+      case 'reporter_panel':
+        return (
+          <ReporterPanelScreen
+            profile={userProfile}
+            palette={palette}
+            isTelugu={isTelugu}
+            onBack={() => setRoute('main')}
+          />
+        );
       case 'my_submissions':
         return (
           <MySubmissionsScreen
@@ -399,6 +509,7 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
             palette={palette}
             isTelugu={isTelugu}
             onBack={() => setRoute('main')}
+            onOpenReporterPanel={() => setRoute('reporter_panel')}
           />
         );
       case 'reading_history':
@@ -408,6 +519,7 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
             isTelugu={isTelugu}
             onBack={() => setRoute('main')}
             onOpenArticle={handleOpenArticle}
+            onOpenArticleById={handleOpenArticleById}
             onHistoryChanged={refreshCounts}
           />
         );
@@ -418,11 +530,23 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
             isTelugu={isTelugu}
             onBack={() => setRoute('main')}
             onOpenArticle={handleOpenArticle}
+            onOpenArticleById={handleOpenArticleById}
             onBookmarksChanged={refreshCounts}
           />
         );
-      case 'saved_shorts':
+      case 'liked_news':
         return (
+          <LikedNewsScreen
+            palette={palette}
+            isTelugu={isTelugu}
+            onBack={() => setRoute('main')}
+            onOpenArticle={handleOpenArticle}
+            onOpenArticleById={handleOpenArticleById}
+            onLikesChanged={refreshCounts}
+          />
+        );
+      case 'saved_shorts':
+        return APP_CONFIG.features.shortsEnabled ? (
           <SavedShortsScreen
             palette={palette}
             isTelugu={isTelugu}
@@ -430,7 +554,7 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
             onOpenArticle={handleOpenArticle}
             onShortsChanged={refreshCounts}
           />
-        );
+        ) : null;
       case 'my_comments':
         return (
           <MyCommentsScreen
@@ -532,12 +656,16 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
     }
   };
 
-  // True backend verification only when confirmed via configured backend/Supabase
-  const backendVerified = Boolean(userProfile?.isVerified && isSupabaseReady());
+  // True backend verification when signed in with Google or confirmed via Supabase
+  const backendVerified = Boolean(googleUser || (userProfile?.isVerified && isSupabaseReady()));
+  const displayName = googleUser?.name || userProfile?.name || '';
+  const displayAvatarUrl = googleUser?.photo_url || userProfile?.avatarUrl || null;
 
-  const initials = getInitials(userProfile?.name);
+  const initials = getInitials(displayName);
   const avatarBg =
-    userProfile?.avatarColor && userProfile.avatarColor !== '#E50914'
+    googleUser
+      ? '#1D4ED8'
+      : userProfile?.avatarColor && userProfile.avatarColor !== '#E50914'
       ? userProfile.avatarColor
       : '#1E3A8A';
 
@@ -551,7 +679,7 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
           paddingBottom: insets.bottom,
         },
       ]}>
-      {route !== 'main' ? (
+      {activeRoute !== 'main' ? (
         renderSubScreen()
       ) : (
         <>
@@ -569,7 +697,7 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
               {t.accountTitle}
             </Text>
             <TouchableOpacity
-              style={[styles.langQuickPill, { backgroundColor: palette.navy }]}
+              style={[styles.langQuickPill, { backgroundColor: '#2563EB' }]}
               onPress={() => setLanguage(language === 'te' ? 'en' : 'te')}
               activeOpacity={0.8}>
               <Text style={styles.langQuickText}>{language === 'te' ? 'EN' : 'తె'}</Text>
@@ -596,13 +724,22 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
                 styles.profileCard,
                 { backgroundColor: palette.surface, borderColor: palette.border },
               ]}
-              onPress={() => (userProfile ? setRoute('edit_profile') : handleOpenAuth())}
-              activeOpacity={0.8}
+              onPress={() => {
+                if (googleUser) {
+                  return;
+                }
+                if (userProfile) {
+                  setRoute('edit_profile');
+                } else {
+                  void handleDirectGoogleSignIn();
+                }
+              }}
+              activeOpacity={googleUser ? 1 : 0.8}
               accessibilityRole="button">
               <View style={[styles.avatarCircle, { backgroundColor: avatarBg }]}>
-                {userProfile?.avatarUrl ? (
-                  <Image source={{ uri: userProfile.avatarUrl }} style={styles.avatarImage} />
-                ) : userProfile ? (
+                {displayAvatarUrl ? (
+                  <Image source={{ uri: displayAvatarUrl }} style={styles.avatarImage} />
+                ) : displayName ? (
                   <Text style={styles.avatarInitials}>{initials}</Text>
                 ) : (
                   <Ionicons name="person" size={26} color="#FFFFFF" />
@@ -614,48 +751,77 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
                   <Text
                     style={[styles.userName, { color: palette.textPrimary }]}
                     numberOfLines={1}>
-                    {userProfile ? userProfile.name : isTelugu ? 'గెస్ట్ రీడర్' : 'Guest Reader'}
+                    {displayName || (isTelugu ? 'గెస్ట్ రీడర్' : 'Guest Reader')}
                   </Text>
                   {backendVerified ? (
                     <View style={styles.verifiedBadge}>
-                      <Ionicons name="checkmark-circle" size={14} color="#10B981" />
+                      <Ionicons
+                        name={googleUser ? 'logo-google' : 'checkmark-circle'}
+                        size={13}
+                        color="#10B981"
+                      />
                       <Text style={styles.verifiedBadgeText}>
-                        {isTelugu ? 'ధృవీకరించబడింది' : 'Verified'}
+                        {googleUser
+                          ? 'Google'
+                          : isTelugu
+                          ? 'ధృవీకరించబడింది'
+                          : 'Verified'}
                       </Text>
                     </View>
                   ) : null}
                 </View>
 
-                <Text style={[styles.userSubtitle, { color: palette.textMuted }]} numberOfLines={1}>
-                  {userProfile
+                <Text style={[styles.userSubtitle, { color: palette.textMuted }]} numberOfLines={2}>
+                  {googleUser
+                    ? googleUser.email
+                    : userProfile
                     ? backendVerified
                       ? `+91 ${userProfile.mobile} • ${isTelugu ? 'ధృవీకృత ఖాతా' : 'Verified Account'}`
                       : `+91 ${userProfile.mobile} • ${
                           isTelugu ? 'స్థానిక ఖాతా' : 'Device Profile'
                         }`
                     : isTelugu
-                    ? 'మీ ఖాతాను సైన్ ఇన్ చేయడానికి నొక్కండి'
-                    : 'Tap to sign in or customize profile'}
+                    ? 'సేవ్ చేసిన వార్తలు, వ్యాఖ్యలు & చరిత్ర కోసం Google తో సైన్ ఇన్ చేయండి'
+                    : 'Sign in with Google to save news, comment, and sync reading history'}
                 </Text>
               </View>
 
-              <View
-                style={[
-                  styles.editIconPill,
-                  {
-                    backgroundColor: palette.isDark ? '#1E3A8A' : '#DBEAFE',
-                    borderColor: palette.isDark
-                      ? 'rgba(96, 165, 250, 0.35)'
-                      : 'rgba(30, 58, 138, 0.2)',
-                  },
-                ]}>
-                <Ionicons
-                  name={userProfile ? 'create-outline' : 'log-in-outline'}
-                  size={19}
-                  color={palette.isDark ? '#DBEAFE' : '#1E3A8A'}
-                />
-              </View>
+              {!googleUser ? (
+                <View
+                  style={[
+                    styles.editIconPill,
+                    {
+                      backgroundColor: palette.isDark ? '#1E3A8A' : '#DBEAFE',
+                      borderColor: palette.isDark
+                        ? 'rgba(96, 165, 250, 0.35)'
+                        : 'rgba(30, 58, 138, 0.2)',
+                    },
+                  ]}>
+                  <Ionicons
+                    name={userProfile ? 'create-outline' : 'log-in-outline'}
+                    size={19}
+                    color={palette.isDark ? '#DBEAFE' : '#1E3A8A'}
+                  />
+                </View>
+              ) : null}
             </TouchableOpacity>
+
+            {/* C. GOOGLE SIGN-IN ACTION FOR GUESTS */}
+            {!googleUser ? (
+              <View style={styles.googleSignInSection}>
+                <GoogleSignInButton
+                  onPress={handleDirectGoogleSignIn}
+                  loading={isLoggingIn}
+                  label={isTelugu ? 'Google తో సైన్ ఇన్ చేయండి' : 'Sign in with Google'}
+                />
+                {loginError ? (
+                  <View style={styles.googleLoginErrorBox}>
+                    <Ionicons name="alert-circle-outline" size={15} color="#FCA5A5" />
+                    <Text style={styles.googleLoginErrorText}>{loginError}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
 
             {/* D. MY NEWS ACTIVITY */}
             <AccountSectionLabel label={t.myActivitySection} palette={palette} />
@@ -665,6 +831,14 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
                 { backgroundColor: palette.surface, borderColor: palette.border },
               ]}>
               <AccountMenuRow
+                icon="create-outline"
+                iconColor="#E50914"
+                label={isTelugu ? 'రిపోర్టర్ ప్యానెల్ (వార్త రాయండి)' : 'Reporter Panel (Write News)'}
+                subtitle={isTelugu ? 'యాప్ నుంచే వార్తలు రాయండి & పంపండి' : 'Write, attach photo & submit news in app'}
+                onPress={() => setRoute('reporter_panel')}
+                palette={palette}
+              />
+              <AccountMenuRow
                 icon="newspaper-outline"
                 label={t.mySubmissions}
                 subtitle={isTelugu ? 'వార్తా నివేదికలు & స్థితి' : 'News tips & report status'}
@@ -673,31 +847,64 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
               />
               <AccountMenuRow
                 icon="time-outline"
-                label={t.readingHistory}
+                label={isTelugu ? 'చూసిన వార్తలు' : 'Viewed History'}
                 badgeText={counts.history > 0 ? String(counts.history) : undefined}
-                onPress={() => setRoute('reading_history')}
+                onPress={() =>
+                  openProtectedAccountRoute(
+                    'reading_history',
+                    'Sign in with Google to view your news viewing history.',
+                    'మీరు చూసిన వార్తల చరిత్రను చూడటానికి Google తో సైన్ ఇన్ చేయండి.'
+                  )
+                }
                 palette={palette}
               />
               <AccountMenuRow
                 icon="bookmark-outline"
-                label={t.savedBookmarks}
+                label={isTelugu ? 'సేవ్ చేసిన వార్తలు' : 'Saved News'}
                 badgeText={counts.bookmarks > 0 ? String(counts.bookmarks) : undefined}
-                onPress={() => setRoute('bookmarks')}
+                onPress={() =>
+                  openProtectedAccountRoute(
+                    'bookmarks',
+                    'Sign in with Google to view your saved news stories.',
+                    'మీరు సేవ్ చేసిన వార్తలను చూడటానికి Google తో సైన్ ఇన్ చేయండి.'
+                  )
+                }
                 palette={palette}
               />
               <AccountMenuRow
-                icon="film-outline"
-                label={t.savedShorts}
-                badgeText={counts.savedShorts > 0 ? String(counts.savedShorts) : undefined}
-                onPress={() => setRoute('saved_shorts')}
+                icon="thumbs-up-outline"
+                label={t.likedNews}
+                badgeText={counts.likes > 0 ? String(counts.likes) : undefined}
+                onPress={() =>
+                  openProtectedAccountRoute(
+                    'liked_news',
+                    'Sign in with Google to view news stories you liked.',
+                    'మీరు లైక్ చేసిన వార్తలను చూడటానికి Google తో సైన్ ఇన్ చేయండి.'
+                  )
+                }
                 palette={palette}
               />
+              {APP_CONFIG.features.shortsEnabled ? (
+                <AccountMenuRow
+                  icon="film-outline"
+                  label={t.savedShorts}
+                  badgeText={counts.savedShorts > 0 ? String(counts.savedShorts) : undefined}
+                  onPress={() => setRoute('saved_shorts')}
+                  palette={palette}
+                />
+              ) : null}
               <AccountMenuRow
                 icon="chatbubble-outline"
                 label={t.myComments}
                 badgeText={counts.comments > 0 ? String(counts.comments) : undefined}
                 isLast
-                onPress={() => setRoute('my_comments')}
+                onPress={() =>
+                  openProtectedAccountRoute(
+                    'my_comments',
+                    'Sign in with Google to view comments you have posted.',
+                    'మీరు చేసిన వ్యాఖ్యలను చూడటానికి Google తో సైన్ ఇన్ చేయండి.'
+                  )
+                }
                 palette={palette}
               />
             </View>
@@ -783,13 +990,15 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
                 onPress={() => setRoute('feedback')}
                 palette={palette}
               />
-              <AccountMenuRow
-                icon="videocam-outline"
-                label={isTelugu ? 'షార్ట్స్ డయాగ్నోస్టిక్స్ & సోర్సెస్' : 'Shorts Diagnostics & Sources'}
-                subtitle={isTelugu ? 'FB, IG, X స్థితి & URL జోడింపు' : 'Facebook, Instagram, X status & URL curator'}
-                onPress={() => setShowShortsDiagnostics(true)}
-                palette={palette}
-              />
+              {APP_CONFIG.features.shortsEnabled ? (
+                <AccountMenuRow
+                  icon="videocam-outline"
+                  label={isTelugu ? 'షార్ట్స్ డయాగ్నోస్టిక్స్ & సోర్సెస్' : 'Shorts Diagnostics & Sources'}
+                  subtitle={isTelugu ? 'FB, IG, X స్థితి & URL జోడింపు' : 'Facebook, Instagram, X status & URL curator'}
+                  onPress={() => setShowShortsDiagnostics(true)}
+                  palette={palette}
+                />
+              ) : null}
               <AccountMenuRow
                 icon="cloud-download-outline"
                 label={isTelugu ? 'యాప్ అప్‌డేట్‌లు' : 'App Updates'}
@@ -824,20 +1033,23 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
                 styles.sectionCard,
                 { backgroundColor: palette.surface, borderColor: palette.border, marginTop: 20 },
               ]}>
-              {userProfile ? (
+              {googleUser || userProfile ? (
                 <AccountMenuRow
                   icon="log-out-outline"
-                  label={isTelugu ? 'లాగ్ అవుట్ (ఖాతా మార్చండి)' : 'Log Out / Switch Account'}
+                  label={isTelugu ? 'లాగ్ అవుట్ (సైన్ అవుట్)' : 'Logout'}
                   isLast
                   onPress={handleLogout}
                   palette={palette}
                 />
               ) : (
                 <AccountMenuRow
-                  icon="log-in-outline"
-                  label={isTelugu ? 'మొబైల్ నంబర్‌తో సైన్ ఇన్' : 'Sign In with Mobile Number'}
+                  icon="logo-google"
+                  iconColor={palette.isDark ? '#3B82F6' : '#2563EB'}
+                  label={isTelugu ? 'Google తో సైన్ ఇన్ చేయండి' : 'Sign in with Google'}
                   isLast
-                  onPress={handleOpenAuth}
+                  onPress={() => {
+                    void handleDirectGoogleSignIn();
+                  }}
                   palette={palette}
                 />
               )}
@@ -857,7 +1069,9 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
             refreshCounts();
           }}
           isBookmarked={bookmarkedIds.includes(activeArticle.id)}
-          onBookmarkChange={() => handleToggleBookmark(activeArticle.id)}
+          onBookmarkChange={() => {
+            void refreshCounts();
+          }}
         />
       ) : null}
 
@@ -867,11 +1081,13 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
         </View>
       ) : null}
 
-      <ShortsDiagnosticsModal
-        visible={showShortsDiagnostics}
-        isTelugu={isTelugu}
-        onClose={() => setShowShortsDiagnostics(false)}
-      />
+      {APP_CONFIG.features.shortsEnabled ? (
+        <ShortsDiagnosticsModal
+          visible={showShortsDiagnostics}
+          isTelugu={isTelugu}
+          onClose={() => setShowShortsDiagnostics(false)}
+        />
+      ) : null}
 
       {/* MOBILE AUTHENTICATION MODAL (MOBILE -> OTP -> NAME) */}
       <Modal
@@ -1106,6 +1322,20 @@ export function AccountView({ onBack, isTelugu: propIsTelugu }: AccountViewProps
           </View>
         </View>
       </Modal>
+
+      <GoogleLoginPromptModal
+        visible={showGooglePrompt}
+        asOverlay
+        reason={googlePromptReason}
+        loading={isLoggingIn}
+        errorMessage={loginError}
+        onSignIn={handleGoogleOverlaySignIn}
+        onDismiss={() => {
+          setShowGooglePrompt(false);
+          setPendingProtectedRoute(null);
+          clearLoginError();
+        }}
+      />
     </View>
   );
 }
@@ -1154,6 +1384,28 @@ const styles = StyleSheet.create({
   bannerSpacing: {
     paddingHorizontal: 16,
     paddingTop: 14,
+  },
+  googleSignInSection: {
+    marginHorizontal: 16,
+    marginTop: 6,
+    marginBottom: 4,
+    gap: 8,
+  },
+  googleLoginErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.3)',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  googleLoginErrorText: {
+    color: '#FCA5A5',
+    fontSize: 12.5,
+    flex: 1,
   },
   profileCard: {
     flexDirection: 'row',

@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLanguage } from '@/context/LanguageContext';
 import { usePreferences } from '@/context/PreferencesContext';
+import { GlassChromeSurface } from './GlassChromeSurface';
 
 export type FeedFilterType = 'latest' | 'unread' | 'feedback';
 
@@ -11,6 +12,7 @@ interface TopHeaderProps {
   activeFilter: FeedFilterType;
   unreadCount: number;
   isTelugu?: boolean;
+  variant?: 'solid' | 'glass';
   onFilterChange: (filter: FeedFilterType) => void;
   onLanguageToggle?: () => void;
   onUserPress: () => void;
@@ -20,6 +22,7 @@ export function TopHeader({
   activeFilter,
   unreadCount,
   isTelugu: propIsTelugu,
+  variant = 'solid',
   onFilterChange,
   onLanguageToggle,
   onUserPress,
@@ -29,6 +32,7 @@ export function TopHeader({
   const { resolvedAppearance } = usePreferences();
   const isLight = resolvedAppearance === 'light';
   const isTelugu = propIsTelugu !== undefined ? propIsTelugu : ctxIsTelugu;
+  const isGlass = variant === 'glass';
 
   const handleLangPress = () => {
     if (onLanguageToggle) {
@@ -38,35 +42,39 @@ export function TopHeader({
     }
   };
 
-  return (
-    <View
-      style={[
-        styles.headerContainer,
-        {
-          paddingTop: Math.max(insets.top, 8),
-          backgroundColor: isLight ? '#FFFFFF' : '#121214',
-          borderBottomColor: isLight ? '#E2E8F0' : '#26262a',
-        },
-      ]}>
+  const inactiveTextColor = isGlass
+    ? '#F4F4F5'
+    : isLight
+    ? '#475569'
+    : undefined;
+
+  const headerContent = (
+    <>
       {/* 1. Left: Profile Icon + Enlarged NToday News Logo */}
-      <View style={styles.leftSection}>
+      <View style={[styles.leftSection, isGlass && styles.glassLeftSection]}>
         <TouchableOpacity
           style={[
             styles.userButton,
-            isLight && {
-              backgroundColor: '#F1F5F9',
-              borderColor: '#CBD5E1',
-            },
+            isGlass
+              ? styles.userButtonGlassDark
+              : isLight && {
+                  backgroundColor: '#F1F5F9',
+                  borderColor: '#CBD5E1',
+                },
           ]}
           onPress={onUserPress}
           activeOpacity={0.7}
           accessibilityLabel="User Profile and Settings">
-          <Ionicons name="person-outline" size={18} color={isLight ? '#0F172A' : '#FFFFFF'} />
+          <Ionicons
+            name="person-outline"
+            size={isGlass ? 18 : 18}
+            color={isGlass ? '#FFFFFF' : isLight ? '#0F172A' : '#FFFFFF'}
+          />
         </TouchableOpacity>
 
         <Image
           source={require('../../assets/images/ntoday-official-logo.png')}
-          style={styles.headerLogo}
+          style={[styles.headerLogo, isGlass && styles.glassHeaderLogo]}
           resizeMode="contain"
           accessibilityLabel="N Today News"
         />
@@ -76,26 +84,37 @@ export function TopHeader({
       <View
         style={[
           styles.segmentedContainer,
-          isLight && {
-            backgroundColor: '#F1F5F9',
-            borderColor: '#E2E8F0',
-          },
+          isGlass
+            ? styles.segmentedGlassDark
+            : isLight && {
+                backgroundColor: '#F1F5F9',
+                borderColor: '#E2E8F0',
+              },
         ]}>
         {/* News */}
         <TouchableOpacity
           style={[
             styles.segmentPill,
+            isGlass && styles.glassSegmentPill,
             activeFilter === 'latest' &&
-              (isLight ? styles.segmentPillActiveLight : styles.segmentPillActive),
+              (isGlass
+                ? styles.segmentPillActiveGlass
+                : isLight
+                ? styles.segmentPillActiveLight
+                : styles.segmentPillActive),
           ]}
           onPress={() => onFilterChange('latest')}
           activeOpacity={0.8}>
           <Text
             style={[
               styles.segmentText,
-              isLight && { color: '#475569' },
+              inactiveTextColor ? { color: inactiveTextColor } : undefined,
               activeFilter === 'latest' &&
-                (isLight ? styles.segmentTextActiveLight : styles.segmentTextActive),
+                (isGlass
+                  ? styles.segmentTextActiveGlass
+                  : isLight
+                  ? styles.segmentTextActiveLight
+                  : styles.segmentTextActive),
             ]}
             numberOfLines={1}
             maxFontSizeMultiplier={1.1}>
@@ -107,17 +126,26 @@ export function TopHeader({
         <TouchableOpacity
           style={[
             styles.segmentPill,
+            isGlass && styles.glassSegmentPill,
             activeFilter === 'unread' &&
-              (isLight ? styles.segmentPillActiveLight : styles.segmentPillActive),
+              (isGlass
+                ? styles.segmentPillActiveGlass
+                : isLight
+                ? styles.segmentPillActiveLight
+                : styles.segmentPillActive),
           ]}
           onPress={() => onFilterChange('unread')}
           activeOpacity={0.8}>
           <Text
             style={[
               styles.segmentText,
-              isLight && { color: '#475569' },
+              inactiveTextColor ? { color: inactiveTextColor } : undefined,
               activeFilter === 'unread' &&
-                (isLight ? styles.segmentTextActiveLight : styles.segmentTextActive),
+                (isGlass
+                  ? styles.segmentTextActiveGlass
+                  : isLight
+                  ? styles.segmentTextActiveLight
+                  : styles.segmentTextActive),
             ]}
             numberOfLines={1}
             maxFontSizeMultiplier={1.1}>
@@ -137,10 +165,12 @@ export function TopHeader({
       <TouchableOpacity
         style={[
           styles.langPill,
-          isLight && {
-            backgroundColor: '#F1F5F9',
-            borderColor: '#CBD5E1',
-          },
+          isGlass
+            ? styles.langPillGlassDark
+            : isLight && {
+                backgroundColor: '#F1F5F9',
+                borderColor: '#CBD5E1',
+              },
         ]}
         activeOpacity={0.75}
         onPress={handleLangPress}
@@ -149,7 +179,7 @@ export function TopHeader({
           <Text
             style={[
               styles.langText,
-              isLight && { color: '#475569' },
+              inactiveTextColor ? { color: inactiveTextColor } : undefined,
               isTelugu && styles.langTextActive,
             ]}
             maxFontSizeMultiplier={1.0}>
@@ -160,7 +190,7 @@ export function TopHeader({
           <Text
             style={[
               styles.langText,
-              isLight && { color: '#475569' },
+              inactiveTextColor ? { color: inactiveTextColor } : undefined,
               !isTelugu && styles.langTextActive,
             ]}
             maxFontSizeMultiplier={1.0}>
@@ -168,6 +198,31 @@ export function TopHeader({
           </Text>
         </View>
       </TouchableOpacity>
+    </>
+  );
+
+  if (isGlass) {
+    return (
+      <GlassChromeSurface
+        position="top"
+        style={[styles.headerContainer, styles.glassHeaderContainer]}>
+        {headerContent}
+      </GlassChromeSurface>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        styles.headerContainer,
+        styles.solidHeaderContainer,
+        {
+          paddingTop: Math.max(insets.top, 8),
+          backgroundColor: isLight ? '#FFFFFF' : '#121214',
+          borderBottomColor: isLight ? '#E2E8F0' : '#26262a',
+        },
+      ]}>
+      {headerContent}
     </View>
   );
 }
@@ -180,16 +235,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingBottom: 8,
     gap: 8,
+    zIndex: 10,
+  },
+  solidHeaderContainer: {
     backgroundColor: '#121214',
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#26262a',
-    zIndex: 10,
+  },
+  glassHeaderContainer: {
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 16,
+    gap: 8,
+    backgroundColor: 'transparent',
   },
   leftSection: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     flexShrink: 0,
+  },
+  glassLeftSection: {
+    gap: 8,
   },
   userButton: {
     width: 34,
@@ -201,9 +268,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  userButtonGlassDark: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(38, 44, 58, 0.56)',
+    borderColor: 'rgba(255, 255, 255, 0.42)',
+  },
   headerLogo: {
     width: 48,
     height: 29,
+  },
+  glassHeaderLogo: {
+    width: 46,
+    height: 28,
   },
   segmentedContainer: {
     flexDirection: 'row',
@@ -216,6 +294,11 @@ const styles = StyleSheet.create({
     borderWidth: 0.5,
     borderColor: 'rgba(255, 255, 255, 0.08)',
   },
+  segmentedGlassDark: {
+    backgroundColor: 'rgba(38, 44, 58, 0.54)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.34)',
+  },
   segmentPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -223,11 +306,18 @@ const styles = StyleSheet.create({
     paddingVertical: 5.5,
     borderRadius: 20,
   },
+  glassSegmentPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5.5,
+  },
   segmentPillActive: {
     backgroundColor: '#FFFFFF',
   },
   segmentPillActiveLight: {
     backgroundColor: '#0F172A',
+  },
+  segmentPillActiveGlass: {
+    backgroundColor: 'rgba(255, 255, 255, 0.28)',
   },
   segmentText: {
     color: '#A1A1AA',
@@ -239,6 +329,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   segmentTextActiveLight: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  segmentTextActiveGlass: {
     color: '#FFFFFF',
     fontWeight: '800',
   },
@@ -266,6 +360,10 @@ const styles = StyleSheet.create({
     gap: 2,
     borderRadius: 999,
     overflow: 'hidden',
+  },
+  langPillGlassDark: {
+    backgroundColor: 'rgba(38, 44, 58, 0.54)',
+    borderColor: 'rgba(255, 255, 255, 0.34)',
   },
   langSegment: {
     minWidth: 28,
