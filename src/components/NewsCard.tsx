@@ -10,6 +10,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { MediaViewer } from './MediaViewer';
 import { CommentsModal } from './CommentsModal';
 import { FullArticleModal } from './FullArticleModal';
+import { ReporterProfileModal } from './ReporterProfileModal';
 import { CardAudioPlayerBar } from './CardAudioPlayerBar';
 import { ShareNewsCard } from './ShareNewsCard';
 import { TranslationService } from '@/services/translationService';
@@ -62,20 +63,20 @@ export const FEED_MEDIA_ASPECT_RATIO = 3 / 2;
  */
 export function computeCardTemplate(pageHeight: number, pageWidth?: number): TemplateMetrics {
   const isShortScreen = pageHeight < 660;
-  const isVeryShortScreen = pageHeight < 580;
-  const headlineFontSize = isShortScreen ? 17.5 : 18.5;
-  const headlineLineHeight = isShortScreen ? 24 : 25.5;
+  const headlineFontSize = isShortScreen ? 17 : 18.5;
+  const headlineLineHeight = isShortScreen ? 23.5 : 25.5;
   const bodyFontSize = isShortScreen ? 14 : 15;
-  const bodyLineHeight = isShortScreen ? 21.5 : 23;
+  const bodyLineHeight = isShortScreen ? 21 : 23;
 
-  const topPadding = 8;       // 8px under photo
-  const headlineGap = 4;      // 4px between headline and body
+  const topPadding = 10;      // 10px under photo
+  const headlineGap = 5;      // 5px between headline and body
 
   const effectiveCardWidth = pageWidth && pageWidth > 0 ? pageWidth : Math.round(pageHeight * 0.5);
-  const idealSemiRectHeight = Math.round(effectiveCardWidth / FEED_MEDIA_ASPECT_RATIO);
-  const maxPhotoHeight = Math.round(pageHeight * (isVeryShortScreen ? 0.41 : 0.43));
-  const photoHeight = Math.max(150, Math.min(idealSemiRectHeight, maxPhotoHeight));
-  const photoRatio = pageHeight > 0 ? Number((photoHeight / pageHeight).toFixed(4)) : 0.34;
+  // Consistent photo height ratio across all devices (never balloons vertically when status bar height shifts)
+  const proportionalPhotoHeight = Math.round(pageHeight * 0.355);
+  const maxAspectPhotoHeight = Math.round(effectiveCardWidth * 0.65);
+  const photoHeight = Math.max(170, Math.min(proportionalPhotoHeight, maxAspectPhotoHeight));
+  const photoRatio = pageHeight > 0 ? Number((photoHeight / pageHeight).toFixed(4)) : 0.355;
   const headlineBlockHeight = 2 * headlineLineHeight;
   const bodyBlockHeight = 8 * bodyLineHeight;
 
@@ -194,6 +195,12 @@ export function NewsCard({
   const isBookmarked = authSaved;
   const [showCommentsModal, setShowCommentsModal] = useState(false);
   const [showFullArticleModal, setShowFullArticleModal] = useState(false);
+  const [showReporterProfile, setShowReporterProfile] = useState(false);
+  const [selectedReporterArticle, setSelectedReporterArticle] = useState<NewsArticle | null>(null);
+  const [bodyOverflowState, setBodyOverflowState] = useState<{
+    key: string;
+    truncated: boolean;
+  } | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [isSavingBookmark, setIsSavingBookmark] = useState(false);
   const [isDownloadingImage, setIsDownloadingImage] = useState(false);
@@ -570,33 +577,52 @@ export function NewsCard({
     return String(count);
   };
 
-  // In the bottom-left photo badge, display actual reporter name from live website
+  // Show ONLY reporter name on the image (location is intentionally omitted per layout spec)
   const rawAuthor = (
     (!isTelugu ? effectiveArticle.authorName_en : effectiveArticle.authorName) ||
     effectiveArticle.authorName ||
     ''
   ).trim();
-  const rawDesk = (
-    (!isTelugu ? effectiveArticle.authorDesk_en : effectiveArticle.authorDesk) ||
-    effectiveArticle.authorDesk ||
-    ''
-  ).trim();
-  const rawCatLabel = (
-    (!isTelugu ? effectiveArticle.category_en : effectiveArticle.category) ||
-    effectiveArticle.category ||
-    t.newsTab
-  ).trim();
   const isGenericChannelName = !rawAuthor || rawAuthor.toLowerCase().includes('ntoday');
   const reporterPersonName = isGenericChannelName ? '' : rawAuthor;
-  const deskOrLocation = rawDesk && !rawDesk.toLowerCase().includes('ntoday')
-    ? rawDesk
-    : rawCatLabel;
+  const imageReporterLabel =
+    reporterPersonName ||
+    (isTelugu ? 'ఎన్‌టుడే రిపోర్టర్' : 'NToday Reporter');
 
-  const bottomBadgeLabel = reporterPersonName
-    ? (deskOrLocation && !reporterPersonName.toLowerCase().includes(deskOrLocation.toLowerCase())
-        ? `${reporterPersonName} • ${deskOrLocation}`
-        : reporterPersonName)
-    : deskOrLocation;
+  // Dynamic body line budget using actual 1- vs 2-line headline estimate + uniform pill offset
+  const estHeadlineCharsPerLine = Math.max(16, Math.floor((effectiveWidth - 28) / (headlineFontSize * 0.58)));
+  const estHeadlineLines = displayTitle.trim().length > estHeadlineCharsPerLine ? 2 : 1;
+  const unifiedReservedChrome =
+    bottomReservedHeight + photoHeight + 52 + 44 + (estHeadlineLines * headlineLineHeight + 8);
+  const unifiedBodyHeight = Math.max(66, effectiveHeight - unifiedReservedChrome);
+  const unifiedMaxBodyLines = Math.max(3, Math.floor(unifiedBodyHeight / bodyLineHeight));
+
+  const estBodyCharsPerLine = Math.max(22, Math.floor((effectiveWidth - 28) / (bodyFontSize * 0.52)));
+  const estBodyWrappedLines = displayBody
+    .split('\n')
+    .reduce((sum, para) => sum + Math.max(1, Math.ceil(para.trim().length / estBodyCharsPerLine)), 0);
+  const cleanBodyCharCount = displayBody.replace(/\s+/g, '').length;
+  const overflowKey = `${article.id}:${isTelugu ? 'te' : 'en'}:${cleanBodyCharCount}:${unifiedMaxBodyLines}`;
+  const isBodyTruncated =
+    bodyOverflowState?.key === overflowKey
+      ? bodyOverflowState.truncated
+      : estBodyWrappedLines >= unifiedMaxBodyLines;
+  const isShortStory = !isBodyTruncated;
+
+  const openFullArticle = () => {
+    setSelectedReporterArticle(null);
+    setShowFullArticleModal(true);
+    if (user) {
+      UserFeaturesService.recordView(article.id).catch(() => {});
+    }
+    NtodayApiService.fetchArticleById(article.id)
+      .then((fresh) => {
+        if (fresh && typeof fresh.viewsCount === 'number') {
+          setViewsCount(fresh.viewsCount);
+        }
+      })
+      .catch(() => {});
+  };
 
   return (
     <View
@@ -612,7 +638,7 @@ export function NewsCard({
       <Pressable
         onPress={onCardPress}
         style={[styles.cardInteractiveBody, { height: effectiveHeight - bottomReservedHeight }]}>
-        {/* 1. UPPER SECTION: SEMI-RECTANGULAR 3:2 PHOTO/VIDEO (Full width, resizeMode cover) */}
+        {/* 1. UPPER SECTION: UNIFIED PROPORTIONAL PHOTO/VIDEO */}
         <View
           style={[
             styles.mediaContainer,
@@ -628,7 +654,7 @@ export function NewsCard({
             onSingleTap={onCardPress}
             onDoubleTap={() => setShowImageLightbox(true)}
           />
-          {/* 1. Enlarged Transparent Channel Brand Logo at TOP-LEFT of photo */}
+          {/* 1. Channel Brand Logo at TOP-LEFT of photo */}
           <View style={styles.photoTopBrandBadge} pointerEvents="none">
             <Image
               source={require('../../assets/images/ntoday-official-logo.png')}
@@ -637,22 +663,30 @@ export function NewsCard({
             />
           </View>
 
-          {/* 2. Reporter / Location Badge at BOTTOM-LEFT of photo (No redundant "NToday News") */}
-          {bottomBadgeLabel ? (
-            <View style={styles.photoReporterBottomBadge}>
-              <Image
-                source={require('../../assets/images/ntoday-reporter-mic.png')}
-                style={styles.reporterMicSmallIcon}
-                resizeMode="contain"
-              />
-              <Text style={styles.photoReporterSmallName} numberOfLines={1}>
-                {bottomBadgeLabel}
-              </Text>
-            </View>
-          ) : null}
+          {/* 2. Clickable Reporter Name Badge at BOTTOM-LEFT of photo (No location text; opens Reporter Details) */}
+          <TouchableOpacity
+            style={styles.photoReporterBottomBadge}
+            onPress={() => setShowReporterProfile(true)}
+            activeOpacity={0.78}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 12 }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isTelugu
+                ? `${imageReporterLabel} ప్రొఫైల్ చూడండి`
+                : `Open ${imageReporterLabel} profile`
+            }>
+            <Image
+              source={require('../../assets/images/ntoday-reporter-mic.png')}
+              style={styles.reporterMicSmallIcon}
+              resizeMode="contain"
+            />
+            <Text style={styles.photoReporterSmallName} allowFontScaling={false} numberOfLines={1}>
+              {imageReporterLabel}
+            </Text>
+          </TouchableOpacity>
         </View>
 
-        {/* 2. TEXT AREA: HEADLINE (MAX 2 LINES) + EXPANDED BODY PREVIEW + BOTTOM READ MORE PILL */}
+        {/* 2. TEXT AREA: HEADLINE (MAX 2 LINES) + BODY PREVIEW + UNIFIED READ MORE / SEE MORE PILL */}
         <View style={styles.contentContainer}>
           <View style={styles.textWrapper}>
             {/* Headline */}
@@ -665,11 +699,12 @@ export function NewsCard({
                   lineHeight: headlineLineHeight,
                 },
               ]}
+              allowFontScaling={false}
               numberOfLines={2}>
               {displayTitle}
             </Text>
 
-            {/* Body Preview Text - dynamically fills the available vertical space without colliding with pill */}
+            {/* Body Preview Text - dynamically fills available vertical space without colliding with pill */}
             <Text
               style={[
                 styles.bodyText,
@@ -679,12 +714,28 @@ export function NewsCard({
                   lineHeight: bodyLineHeight,
                 },
               ]}
-              numberOfLines={maxBodyLines}>
+              allowFontScaling={false}
+              numberOfLines={unifiedMaxBodyLines}
+              onTextLayout={(e) => {
+                const lines = e?.nativeEvent?.lines || [];
+                const renderedLen = lines
+                  .map((l) => l.text || '')
+                  .join('')
+                  .replace(/\s+/g, '').length;
+                const cutOff =
+                  lines.length > unifiedMaxBodyLines ||
+                  (lines.length === unifiedMaxBodyLines && renderedLen + 2 < cleanBodyCharCount);
+                setBodyOverflowState((prev) =>
+                  prev && prev.key === overflowKey && prev.truncated === cutOff
+                    ? prev
+                    : { key: overflowKey, truncated: cutOff }
+                );
+              }}>
               {displayBody}
             </Text>
           </View>
 
-          {/* Highly Visible Read More Button - anchored neatly below clipped textWrapper */}
+          {/* Unified Action Pill anchored consistently above metaRow across all screen sizes */}
           <View style={styles.readMoreRow}>
             <TouchableOpacity
               style={[
@@ -695,17 +746,11 @@ export function NewsCard({
                 },
               ]}
               onPress={() => {
-                setShowFullArticleModal(true);
-                if (user) {
-                  UserFeaturesService.recordView(article.id).catch(() => {});
+                if (isShortStory) {
+                  setShowReporterProfile(true);
+                } else {
+                  openFullArticle();
                 }
-                NtodayApiService.fetchArticleById(article.id)
-                  .then((fresh) => {
-                    if (fresh && typeof fresh.viewsCount === 'number') {
-                      setViewsCount(fresh.viewsCount);
-                    }
-                  })
-                  .catch(() => {});
               }}
               activeOpacity={0.75}
               hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}>
@@ -714,9 +759,8 @@ export function NewsCard({
                   styles.readMorePillText,
                   colorScheme === 'light' && { color: '#0F172A' },
                 ]}
-                numberOfLines={1}
-                maxFontSizeMultiplier={1.15}>
-                {t.readMore}
+                allowFontScaling={false}>
+                {isShortStory ? t.seeMore : t.readMore}
               </Text>
               {colorScheme === 'dark' ? (
                 <View style={styles.readMoreArrowDarkWrap}>
@@ -727,7 +771,9 @@ export function NewsCard({
               )}
             </TouchableOpacity>
             {isTranslating && !isTelugu ? (
-              <Text style={styles.translatingLabel}>{t.translating}</Text>
+              <Text style={styles.translatingLabel} allowFontScaling={false}>
+                {t.translating}
+              </Text>
             ) : null}
           </View>
         </View>
@@ -736,7 +782,7 @@ export function NewsCard({
         <View style={styles.metaRow}>
           <View style={styles.metaLeft}>
             <Ionicons name="time-outline" size={13} color={theme.textMuted} />
-            <Text style={[styles.metaTimeText, { color: theme.textMuted }]} numberOfLines={1} maxFontSizeMultiplier={1.15}>
+            <Text style={[styles.metaTimeText, { color: theme.textMuted }]} numberOfLines={1} allowFontScaling={false}>
               {formatMetaTime(article.publishedAt, article.timeAgo)}
               {viewsCount > 0
                 ? ` · ${formatCount(viewsCount)} ${isTelugu ? 'వీక్షణలు' : 'views'}`
@@ -744,7 +790,7 @@ export function NewsCard({
               {isExternalSource ? ` · ${sourceName}` : ''}
             </Text>
           </View>
-          <Text style={[styles.metaPagesText, { color: theme.textMuted }]} numberOfLines={1} maxFontSizeMultiplier={1.15}>
+          <Text style={[styles.metaPagesText, { color: theme.textMuted }]} numberOfLines={1} allowFontScaling={false}>
             {currentIndex} of {totalCards} {t.pagesLabel}
           </Text>
         </View>
@@ -791,7 +837,7 @@ export function NewsCard({
               color={effectiveHasLiked ? theme.likeGreen : theme.iconColor}
             />
             {likes > 0 ? (
-              <Text style={[styles.actionCountText, { color: effectiveHasLiked ? theme.likeGreen : theme.iconColor }]} maxFontSizeMultiplier={1.1}>
+              <Text style={[styles.actionCountText, { color: effectiveHasLiked ? theme.likeGreen : theme.iconColor }]} allowFontScaling={false}>
                 {formatCount(likes)}
               </Text>
             ) : null}
@@ -810,7 +856,7 @@ export function NewsCard({
               color={hasDisliked ? theme.brandRedBright : theme.iconColor}
             />
             {dislikes > 0 ? (
-              <Text style={[styles.actionCountText, { color: hasDisliked ? theme.brandRedBright : theme.iconColor }]} maxFontSizeMultiplier={1.1}>
+              <Text style={[styles.actionCountText, { color: hasDisliked ? theme.brandRedBright : theme.iconColor }]} allowFontScaling={false}>
                 {formatCount(dislikes)}
               </Text>
             ) : null}
@@ -825,7 +871,7 @@ export function NewsCard({
             accessibilityLabel={isTelugu ? 'కామెంట్లు' : 'Comments'}>
             <Ionicons name="chatbubble-outline" size={21} color={theme.iconColor} />
             {commentsCount > 0 ? (
-              <Text style={[styles.actionCountText, { color: theme.iconColor }]} maxFontSizeMultiplier={1.1}>
+              <Text style={[styles.actionCountText, { color: theme.iconColor }]} allowFontScaling={false}>
                 {formatCount(commentsCount)}
               </Text>
             ) : null}
@@ -930,13 +976,29 @@ export function NewsCard({
       {/* 7. FULL ARTICLE SCROLLABLE MODAL */}
       <FullArticleModal
         visible={showFullArticleModal}
-        article={effectiveArticle}
+        article={selectedReporterArticle || effectiveArticle}
         isTelugu={isTelugu}
-        onClose={() => setShowFullArticleModal(false)}
+        onClose={() => {
+          setShowFullArticleModal(false);
+          setSelectedReporterArticle(null);
+        }}
         onBookmarkChange={(id, nextBookmarked) => {
           onBookmarkChange?.(id, nextBookmarked);
         }}
         isBookmarked={isBookmarked}
+      />
+
+      {/* 7b. REPORTER PROFILE MODAL (Opened by tapping Reporter Name on image or "See More" on short news) */}
+      <ReporterProfileModal
+        visible={showReporterProfile}
+        article={effectiveArticle}
+        isTelugu={isTelugu}
+        onClose={() => setShowReporterProfile(false)}
+        onSelectArticle={(chosen) => {
+          setShowReporterProfile(false);
+          setSelectedReporterArticle(chosen);
+          setShowFullArticleModal(true);
+        }}
       />
 
       {/* 8. THREE DOTS MENU SHEET (Save & Download Image to Gallery) */}
@@ -1089,7 +1151,7 @@ export function NewsCard({
                 ? effectiveArticle.category_en || effectiveArticle.category || 'News'
                 : effectiveArticle.category || 'వార్తలు'
             }
-            reporterLabel={bottomBadgeLabel}
+            reporterLabel={imageReporterLabel}
             isTelugu={isTelugu}
           />
         </View>
@@ -1170,14 +1232,14 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '500',
   },
-  // Text area starts about 8px below photo, filling available vertical space down to metaRow
+  // Text area fills available space cleanly; button always anchors above metaRow across all screen sizes
   contentContainer: {
     flex: 1,
     paddingLeft: 14,
     paddingRight: 14,
-    paddingTop: 8,
-    paddingBottom: 36,
-    justifyContent: 'flex-start',
+    paddingTop: 10,
+    paddingBottom: 38,
+    justifyContent: 'space-between',
     overflow: 'hidden',
   },
   textWrapper: {
@@ -1189,7 +1251,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     flexShrink: 0,
-    marginTop: 10,
+    marginTop: 8,
     marginBottom: 4,
     zIndex: 6,
   },
@@ -1200,7 +1262,7 @@ const styles = StyleSheet.create({
   },
   headlineText: {
     fontWeight: '800',
-    marginBottom: 4,
+    marginBottom: 5,
     letterSpacing: 0.1,
   },
   bodyText: {
@@ -1211,11 +1273,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
+    flexShrink: 0,
     backgroundColor: '#1E1E24',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 16,
-    gap: 6,
+    paddingHorizontal: 15,
+    paddingVertical: 7,
+    borderRadius: 18,
+    gap: 7,
     borderWidth: 0.8,
     borderColor: '#3F3F46',
   },
@@ -1229,9 +1292,9 @@ const styles = StyleSheet.create({
   },
   readMorePillText: {
     color: '#FFFFFF',
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
-    includeFontPadding: false,
+    flexShrink: 0,
   },
   // Meta Row just above action bar (pinned at bottom: 0 of interactive body, height: 32)
   metaRow: {
